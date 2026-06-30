@@ -1,8 +1,7 @@
 import request from "supertest";
-import app from "../app";
-import { AppDataSource } from "../config/db";
-import { User } from "../entity/User";
-
+import app from "../../../app";
+import { AppDataSource } from "../../../config/db";
+import { User } from "../user.entity";
 import { Client } from "pg";
 
 beforeAll(async () => {
