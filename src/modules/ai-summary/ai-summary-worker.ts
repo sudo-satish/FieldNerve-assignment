@@ -3,6 +3,7 @@ import { AppDataSource } from "../../config/db";
 import { AiSummaryEvent } from "./ai-summary-event.entity";
 import { AiSummaryQueueService, AiSummaryQueueJob } from "./ai-summary-queue.service";
 import { RecommendationJob } from "../work-requirements/recommendation-job.entity";
+import { LlmCircuitBreaker } from "./llm-circuit-breaker";
 import { logger } from "../../config/logger";
 
 /**
@@ -14,8 +15,10 @@ import { logger } from "../../config/logger";
  * On each job:
  *  1. Idempotency gate — skip if already COMPLETED
  *  2. Mark PROCESSING
- *  3. Run dummyAiProcessor (placeholder for real OpenAI/Gemini call)
- *  4. Mark COMPLETED, store summary in payload
+ *  3. Call mockLlmCall() through a LlmCircuitBreaker
+ *     - Circuit CLOSED/HALF_OPEN → attempt LLM call; retry/DLQ on failure
+ *     - Circuit OPEN             → fallback: skip summary, mark job COMPLETED immediately
+ *  4. On LLM success → atomic transaction marks AiSummaryEvent + RecommendationJob COMPLETED
  *  5. On error → exponential backoff retry or DLQ after max attempts
  */
 export class AiSummaryWorker {
@@ -23,6 +26,13 @@ export class AiSummaryWorker {
   private maxAttempts = 3;
   private running = false;
   private loopPromise: Promise<void> | null = null;
+
+  /**
+   * Shared circuit breaker instance for all LLM calls within this worker.
+   * Thresholds: open after 5 consecutive failures, probe after 30s.
+   * Override in tests via (worker as any).circuitBreaker.reset()
+   */
+  private circuitBreaker = new LlmCircuitBreaker(5, 30_000);
 
   // ─── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -100,8 +110,21 @@ export class AiSummaryWorker {
     await eventRepo.save(event);
 
     try {
-      // 4. Run AI processor (dummy stub)
-      const summary = await this.dummyAiProcessor(event);
+      // 4. Call the LLM through the circuit breaker.
+      //    - When CLOSED/HALF_OPEN: attempts the real (mocked) LLM call.
+      //    - When OPEN: fast-fails to circuitOpenFallback() — no retry queued,
+      //      job is marked COMPLETED immediately so clients aren't blocked.
+      let summary: string | null = null;
+      summary = await this.circuitBreaker.execute(
+        () => this.mockLlmCall(event),
+        async () => {
+          await this.circuitOpenFallback(event, eventRepo);
+          return null; // signal: fallback handled completion
+        }
+      );
+
+      // If fallback ran (circuit was OPEN), processEvent is done.
+      if (summary === null) return;
 
       // 5. Atomically: mark AiSummaryEvent COMPLETED + mark RecommendationJob COMPLETED.
       //    Both succeed or both roll back — the rec job only reaches COMPLETED once
@@ -175,34 +198,78 @@ export class AiSummaryWorker {
     }
   }
 
-  // ─── Dummy AI Processor ───────────────────────────────────────────────────
+  // ─── Circuit-Open Fallback ─────────────────────────────────────────────────
 
   /**
-   * STUB: Simulates an AI summarisation call.
+   * Called when the circuit breaker is OPEN (LLM service considered down).
+   *
+   * Graceful degradation: skip AI summary entirely and mark the pipeline as
+   * complete so clients are not blocked waiting for an unavailable service.
+   *
+   * The AiSummaryEvent is marked COMPLETED with a note, and the
+   * RecommendationJob transitions from SUMMARIZING → COMPLETED so the
+   * vendor recommendation data remains accessible.
+   */
+  private async circuitOpenFallback(
+    event: AiSummaryEvent,
+    eventRepo: ReturnType<typeof AppDataSource.getRepository<AiSummaryEvent>>
+  ): Promise<void> {
+    const fallbackSummary = "[Skipped] AI summarization unavailable — LLM circuit breaker is OPEN. Vendor recommendations are still accessible.";
+
+    await AppDataSource.transaction(async (manager) => {
+      event.status = "COMPLETED";
+      event.payload = { ...(event.payload || {}), summary: fallbackSummary, circuitOpen: true };
+      event.error = "Circuit breaker OPEN: LLM service unavailable at processing time.";
+      await manager.save(AiSummaryEvent, event);
+
+      const recJob = await manager.findOneBy(RecommendationJob, { id: event.recommendationJobId });
+      if (recJob && recJob.status === "SUMMARIZING") {
+        recJob.status = "COMPLETED";
+        recJob.error = "AI summary skipped — LLM circuit breaker was OPEN. Vendor recommendations available.";
+        await manager.save(RecommendationJob, recJob);
+        logger.warn(`[AI-Summary] RecommendationJob ${recJob.id} marked COMPLETED via circuit-open fallback.`);
+      }
+    });
+
+    logger.warn(`[AI-Summary] Event ${event.id} completed via circuit-open fallback (no LLM summary).`);
+  }
+
+  // ─── Mock LLM Call ────────────────────────────────────────────────────────
+
+  /**
+   * MOCK: Simulates an LLM (OpenAI / Gemini) summarisation call.
    *
    * Replace this method body with a real API call, e.g.:
    *   const response = await openai.chat.completions.create({ ... });
    *   return response.choices[0].message.content;
    *
-   * The method intentionally has a 100ms sleep to simulate network latency.
+   * The mock intentionally has a 150ms sleep to simulate network latency.
+   * Set MOCK_LLM_FAIL_RATE env var (0.0–1.0) to simulate flaky LLM behaviour
+   * and exercise the circuit breaker in development.
    */
-  private async dummyAiProcessor(event: AiSummaryEvent): Promise<string> {
+  private async mockLlmCall(event: AiSummaryEvent): Promise<string> {
     const resultCount = event.payload?.results?.length ?? 0;
     const topVendor = event.payload?.results?.[0]?.vendorName ?? "N/A";
 
-    // Simulate async AI call latency
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Simulate async LLM network latency
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    // Configurable failure injection — exercises the circuit breaker in dev/staging.
+    // Set MOCK_LLM_FAIL_RATE=0.8 to fail 80% of calls and watch the circuit open.
+    const failRate = parseFloat(process.env.MOCK_LLM_FAIL_RATE ?? "0");
+    if (failRate > 0 && Math.random() < failRate) {
+      throw new Error(`[Mock LLM] Simulated failure (MOCK_LLM_FAIL_RATE=${failRate})`);
+    }
 
     const summary = [
-      `[AI-STUB] Summary for Work Requirement #${event.workRequirementId}.`,
+      `[LLM] Summary for Work Requirement #${event.workRequirementId}.`,
       `Analysed ${resultCount} vendor recommendation(s).`,
       `Top recommended vendor: ${topVendor}.`,
       `Recommendation job: ${event.recommendationJobId}.`,
       `Generated at: ${new Date().toISOString()}.`,
-      `TODO: Replace dummyAiProcessor() with a real OpenAI/Gemini API call.`,
     ].join(" ");
 
-    logger.info(`[AI-STUB] Generated summary for event ${event.id} (${resultCount} vendors)`);
+    logger.info(`[LLM] Generated summary for event ${event.id} (${resultCount} vendors)`);
     return summary;
   }
 }

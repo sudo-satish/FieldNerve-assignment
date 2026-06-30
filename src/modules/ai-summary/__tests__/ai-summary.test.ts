@@ -228,7 +228,7 @@ describe("AI Summary Outbox & Worker", () => {
       // AI summary event should be COMPLETED with summary text
       const finalEvent = await eventRepo.findOneBy({ id: event.id });
       expect(finalEvent?.status).toBe("COMPLETED");
-      expect(finalEvent?.payload?.summary).toContain("[AI-STUB]");
+      expect(finalEvent?.payload?.summary).toContain("[LLM]");
       expect(finalEvent?.payload?.summary).toContain("Acme Corp");
 
       // The RecommendationJob should also be COMPLETED now (pipeline fully closed)
@@ -251,7 +251,7 @@ describe("AI Summary Outbox & Worker", () => {
       }));
 
       const worker = new AiSummaryWorker();
-      const spy = jest.spyOn(worker as any, "dummyAiProcessor");
+      const spy = jest.spyOn(worker as any, "mockLlmCall");
 
       // Directly invoke processEvent with the completed event
       await (worker as any).processEvent({
@@ -266,6 +266,61 @@ describe("AI Summary Outbox & Worker", () => {
       const finalEvent = await eventRepo.findOneBy({ id: event.id });
       expect(finalEvent?.status).toBe("COMPLETED");
       spy.mockRestore();
+    });
+
+    it("should use circuit-open fallback and mark job COMPLETED without LLM when circuit is OPEN", async () => {
+      const reqRepo = AppDataSource.getRepository(WorkRequirement);
+      const jobRepo = AppDataSource.getRepository(RecommendationJob);
+      const eventRepo = AppDataSource.getRepository(AiSummaryEvent);
+      const service = new AiSummaryQueueService();
+
+      const req = await reqRepo.save(reqRepo.create(testRequirement));
+      const recJob = await jobRepo.save(jobRepo.create({
+        workRequirementId: req.id,
+        status: "SUMMARIZING",
+        attempts: 1,
+        results: testResults,
+      }));
+      const event = await eventRepo.save(eventRepo.create({
+        workRequirementId: req.id,
+        recommendationJobId: recJob.id,
+        priority: "HIGH",
+        status: "PENDING",
+        payload: { results: testResults },
+      }));
+
+      await service.enqueue(event.id, req.id, "HIGH");
+
+      const worker = new AiSummaryWorker();
+      // Force the circuit open immediately — threshold = 1 failure, timeout = 60s
+      const breaker = new (require("../llm-circuit-breaker").LlmCircuitBreaker)(1, 60_000);
+      // Pre-trip the circuit by recording a failure
+      (breaker as any).failureCount = 1;
+      (breaker as any).state = "OPEN";
+      (breaker as any).lastOpenedAt = Date.now();
+      (worker as any).circuitBreaker = breaker;
+
+      worker.start();
+
+      let completed = false;
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const updated = await jobRepo.findOneBy({ id: recJob.id });
+        if (updated?.status === "COMPLETED") { completed = true; break; }
+      }
+      await worker.stop();
+
+      expect(completed).toBe(true);
+
+      // AiSummaryEvent should be COMPLETED with circuitOpen flag
+      const finalEvent = await eventRepo.findOneBy({ id: event.id });
+      expect(finalEvent?.status).toBe("COMPLETED");
+      expect(finalEvent?.payload?.circuitOpen).toBe(true);
+      expect(finalEvent?.payload?.summary).toContain("[Skipped]");
+
+      // RecommendationJob should be COMPLETED (graceful degradation, not stuck)
+      const finalRecJob = await jobRepo.findOneBy({ id: recJob.id });
+      expect(finalRecJob?.status).toBe("COMPLETED");
     });
 
     it("should retry with backoff and eventually move to DLQ on max failures", async () => {
