@@ -124,6 +124,9 @@ describe("Work Requirement CRUD & Recommendation API", () => {
 
     it("should return 404 if not found", async () => {
       const response = await request(app).get("/work-requirements/9999");
+      if (response.status !== 404) {
+        console.error("DEBUG:", response.status, response.body);
+      }
       expect(response.status).toBe(404);
     });
   });
@@ -432,6 +435,42 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       expect(dlqJob.attempt).toBe(1);
       expect(dlqJob.error).toContain("Max attempts (1) exceeded. Last error: Database connection timed out");
       expect(dlqJob).toHaveProperty("deadLetteredAt");
+    });
+
+    it("should skip processing if the job status is already COMPLETED (idempotency)", async () => {
+      const reqRepository = AppDataSource.getRepository(WorkRequirement);
+      const jobRepository = AppDataSource.getRepository(RecommendationJob);
+      const req = await reqRepository.save(reqRepository.create(testRequirement));
+
+      // Create a job that is already marked as COMPLETED in DB
+      const job = jobRepository.create({
+        workRequirementId: req.id,
+        status: "COMPLETED",
+        attempts: 1,
+        results: [],
+      });
+      await jobRepository.save(job);
+
+      // Spy on vendor repository find to see if it is called
+      const vendorRepo = AppDataSource.getRepository(Vendor);
+      const findSpy = jest.spyOn(vendorRepo, "find");
+
+      // Directly call worker processJob
+      const worker = new RecommendationWorker();
+      await worker["processJob"]({
+        jobId: job.id,
+        workRequirementId: req.id,
+        attempt: 1,
+      });
+
+      // Verify that vendorRepo.find was NEVER called, meaning the job processing was skipped
+      expect(findSpy).not.toHaveBeenCalled();
+
+      // Check that the job status remains COMPLETED
+      const updatedJob = await jobRepository.findOneBy({ id: job.id });
+      expect(updatedJob?.status).toBe("COMPLETED");
+
+      findSpy.mockRestore();
     });
   });
 });

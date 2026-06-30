@@ -67,6 +67,11 @@ export class RecommendationWorker {
       return;
     }
 
+    if (job.status === "COMPLETED") {
+      logger.warn(`Job ${queueJob.jobId} has already been completed. Skipping execution for idempotency.`);
+      return;
+    }
+
     try {
       // 1. Update job status to PROCESSING
       job.status = "PROCESSING";
