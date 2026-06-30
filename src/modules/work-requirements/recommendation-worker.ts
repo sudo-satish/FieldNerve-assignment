@@ -261,23 +261,36 @@ export class RecommendationWorker {
         .sort((a, b) => b.score - a.score)
         .slice(0, 50);
 
-      // 5. Update job status to COMPLETED
-      job.status = "COMPLETED";
-      job.results = sortedResults;
-      job.error = undefined;
-      await jobRepo.save(job);
-      logger.info(`Job ${queueJob.jobId} completed successfully with ${sortedResults.length} recommendations`);
+      // 5. Atomically mark job COMPLETED + INSERT outbox event in ONE transaction.
+      //    This is the core of the Outbox Pattern guarantee:
+      //    either BOTH writes succeed or NEITHER does — no silent data loss.
+      let outboxEventId: string | null = null;
+      await AppDataSource.transaction(async (manager) => {
+        job.status = "COMPLETED";
+        job.results = sortedResults;
+        job.error = undefined;
+        await manager.save(job);
 
-      // 6. Outbox: publish AI summarization event (fire-and-forget; reconciler handles failures)
-      try {
-        await AiSummaryOutboxPublisher.publish(
+        const outboxEvent = await AiSummaryOutboxPublisher.createEventInTransaction(
+          manager,
           queueJob.workRequirementId,
           queueJob.jobId,
           queueJob.priority,
           sortedResults
         );
-      } catch (outboxErr) {
-        logger.warn(`[AI-Summary] Outbox publish failed for job ${queueJob.jobId}. Reconciler will recover.`, outboxErr);
+        outboxEventId = outboxEvent.id;
+      });
+
+      logger.info(`Job ${queueJob.jobId} completed with ${sortedResults.length} recommendations`);
+
+      // 6. Push to Redis AFTER the transaction commits (best-effort).
+      //    If this fails, reconcileStuckEvents() will rescue the PENDING outbox row.
+      if (outboxEventId) {
+        await AiSummaryOutboxPublisher.enqueueToRedis(
+          outboxEventId,
+          queueJob.workRequirementId,
+          queueJob.priority
+        );
       }
     } catch (error: any) {
       logger.error(`Error processing job ${queueJob.jobId}:`, error);

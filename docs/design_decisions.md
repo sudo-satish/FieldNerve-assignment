@@ -68,9 +68,14 @@ Weights vary dynamically depending on the requirement's **Priority**:
 ## 3. AI Summarization — Outbox Pattern
 
 ### G. Outbox Pattern for AI Summary Event Publishing
-- **Decision**: When a recommendation job reaches `COMPLETED`, the worker performs a **dual-write**: INSERT an `AiSummaryEvent` row (status=`PENDING`) into Postgres *and* RPUSH to the Redis priority queue (`queue:ai-summary:<PRIORITY>`). The INSERT is always attempted first; the Redis write is best-effort.
-- **Rationale**: Without the Postgres row, a Redis outage at the exact moment of completion would silently drop the AI summary intent forever. By writing to Postgres first, the `reconcileStuckEvents()` scheduler acts as a self-healing relay — it scans for `PENDING` events older than 5 minutes and re-publishes them to Redis. This gives **at-least-once delivery** without requiring a distributed transaction or 2-phase commit.
-- **Tradeoff**: The dual-write can produce a duplicate Redis message if the process crashes between the INSERT and the RPUSH. The **idempotency gate** (`if status === COMPLETED → skip`) in `AiSummaryWorker.processEvent()` makes this safe.
+- **Decision**: When a recommendation job reaches `COMPLETED`, the worker wraps two writes in a **single `AppDataSource.transaction()`**:
+  1. `manager.save(job)` — mark `RecommendationJob` as `COMPLETED`
+  2. `AiSummaryOutboxPublisher.createEventInTransaction(manager, ...)` — INSERT `AiSummaryEvent` (status=`PENDING`)
+
+  After the transaction commits, a best-effort `enqueueToRedis()` pushes to `queue:ai-summary:<PRIORITY>`.
+- **Why the transaction is critical**: Without it, a crash between the two `save()` calls leaves the job `COMPLETED` with no outbox row — the AI summary is silently lost forever with no way to recover. Wrapping both in one transaction guarantees **either both writes commit or neither does**.
+- **Redis is outside the transaction intentionally**: Redis cannot participate in a Postgres transaction. The push is best-effort; if it fails, `reconcileStuckEvents()` scans for `AiSummaryEvent` rows stuck in `PENDING` for >5 minutes and re-enqueues them. This gives **at-least-once delivery** without a distributed transaction.
+- **Tradeoff**: The Redis push after commit can produce a duplicate message if the process crashes between commit and push (rare). The **idempotency gate** (`if status === COMPLETED → skip`) in `AiSummaryWorker.processEvent()` makes duplicate delivery safe.
 
 ### H. Decoupled AI Summary Worker
 - **Decision**: Run a standalone `AiSummaryWorker` process (`npm run ai-summary-worker`) completely independent from both the API server and the recommendation worker. It pops jobs from `queue:ai-summary:CRITICAL → HIGH → MEDIUM → LOW` using the same strict priority-seek pattern.
