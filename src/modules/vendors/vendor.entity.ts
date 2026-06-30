@@ -1,4 +1,5 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from "typeorm";
+import { Entity, PrimaryGeneratedColumn, Column, OneToMany, CreateDateColumn, UpdateDateColumn } from "typeorm";
+import { VendorDocument } from "./vendor-document.entity";
 
 @Entity()
 export class Vendor {
@@ -37,6 +38,9 @@ export class Vendor {
 
   @Column({ nullable: true })
   website?: string;
+
+  @OneToMany(() => VendorDocument, (document) => document.vendor)
+  documents!: VendorDocument[];
 
   @CreateDateColumn()
   createdAt!: Date;

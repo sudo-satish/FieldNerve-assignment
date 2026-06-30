@@ -2,6 +2,7 @@ import request from "supertest";
 import app from "../../../app";
 import { AppDataSource } from "../../../config/db";
 import { Vendor } from "../vendor.entity";
+import { VendorDocument } from "../vendor-document.entity";
 import { Client } from "pg";
 
 beforeAll(async () => {
@@ -33,9 +34,11 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  // Clear the vendor table between tests
+  // Clear the vendor and vendor document tables between tests
+  const docRepository = AppDataSource.getRepository(VendorDocument);
   const vendorRepository = AppDataSource.getRepository(Vendor);
-  await vendorRepository.clear();
+  await docRepository.createQueryBuilder().delete().execute();
+  await vendorRepository.createQueryBuilder().delete().execute();
 });
 
 afterAll(async () => {

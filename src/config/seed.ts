@@ -1,5 +1,6 @@
 import { AppDataSource } from "./db";
 import { Vendor } from "../modules/vendors/vendor.entity";
+import { VendorDocument } from "../modules/vendors/vendor-document.entity";
 import { logger } from "./logger";
 
 const dummyVendors = [
@@ -143,15 +144,42 @@ async function seed() {
   }
 
   const vendorRepository = AppDataSource.getRepository(Vendor);
+  const docRepository = AppDataSource.getRepository(VendorDocument);
   
-  // Clean existing vendors to prevent duplicate email unique constraint violations
-  logger.info("Clearing existing vendors...");
-  await vendorRepository.clear();
+  // Clean existing vendors and documents using QueryBuilder to avoid foreign key truncate conflicts
+  logger.info("Clearing existing documents and vendors...");
+  await docRepository.createQueryBuilder().delete().execute();
+  await vendorRepository.createQueryBuilder().delete().execute();
 
-  logger.info(`Inserting ${dummyVendors.length} vendors...`);
+  logger.info(`Inserting ${dummyVendors.length} vendors and their documents...`);
   for (const vData of dummyVendors) {
     const vendor = vendorRepository.create(vData);
-    await vendorRepository.save(vendor);
+    const savedVendor = await vendorRepository.save(vendor);
+
+    // Create 2 dummy documents for this vendor
+    const docs = [
+      {
+        documentType: "Tax Registration",
+        documentNumber: `TAX-${savedVendor.id}992`,
+        status: "VERIFIED",
+        expiryDate: new Date("2028-12-31T00:00:00.000Z"),
+        fileName: "tax_registration_doc.pdf",
+        fileUrl: `https://storage.example.com/nervefield/vendors/${savedVendor.id}/tax.pdf`,
+      },
+      {
+        documentType: "Insurance",
+        documentNumber: `INS-${savedVendor.id}881`,
+        status: "PENDING",
+        expiryDate: new Date("2027-06-30T00:00:00.000Z"),
+        fileName: "liability_insurance.pdf",
+        fileUrl: `https://storage.example.com/nervefield/vendors/${savedVendor.id}/insurance.pdf`,
+      }
+    ];
+
+    for (const docData of docs) {
+      const doc = docRepository.create({ ...docData, vendorId: savedVendor.id });
+      await docRepository.save(doc);
+    }
   }
 
   logger.info("Database seeded successfully!");
