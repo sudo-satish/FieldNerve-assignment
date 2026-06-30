@@ -188,13 +188,23 @@ describe("AI Summary Outbox & Worker", () => {
   describe("AiSummaryWorker", () => {
     it("should process an AI summary event end-to-end and mark it COMPLETED", async () => {
       const reqRepo = AppDataSource.getRepository(WorkRequirement);
+      const jobRepo = AppDataSource.getRepository(RecommendationJob);
       const eventRepo = AppDataSource.getRepository(AiSummaryEvent);
       const service = new AiSummaryQueueService();
 
       const req = await reqRepo.save(reqRepo.create(testRequirement));
+
+      // Seed a real RecommendationJob in SUMMARIZING state (vendors scored, AI pending)
+      const recJob = await jobRepo.save(jobRepo.create({
+        workRequirementId: req.id,
+        status: "SUMMARIZING",
+        attempts: 1,
+        results: testResults,
+      }));
+
       const event = await eventRepo.save(eventRepo.create({
         workRequirementId: req.id,
-        recommendationJobId: "job-003",
+        recommendationJobId: recJob.id,   // real UUID FK
         priority: "HIGH",
         status: "PENDING",
         payload: { results: testResults },
@@ -214,10 +224,16 @@ describe("AI Summary Outbox & Worker", () => {
       await worker.stop();
 
       expect(completed).toBe(true);
+
+      // AI summary event should be COMPLETED with summary text
       const finalEvent = await eventRepo.findOneBy({ id: event.id });
       expect(finalEvent?.status).toBe("COMPLETED");
       expect(finalEvent?.payload?.summary).toContain("[AI-STUB]");
       expect(finalEvent?.payload?.summary).toContain("Acme Corp");
+
+      // The RecommendationJob should also be COMPLETED now (pipeline fully closed)
+      const finalRecJob = await jobRepo.findOneBy({ id: recJob.id });
+      expect(finalRecJob?.status).toBe("COMPLETED");
     });
 
     it("should skip processing if the event is already COMPLETED (idempotency)", async () => {
@@ -358,15 +374,15 @@ describe("AI Summary Outbox & Worker", () => {
       const recWorker = new RecommendationWorker();
       recWorker.start();
 
-      // Wait for recommendation job to complete
-      let recCompleted = false;
+      // Wait for rec job to reach SUMMARIZING (vendors scored, AI summary pending)
+      let isSummarizing = false;
       for (let i = 0; i < 50; i++) {
         await new Promise((r) => setTimeout(r, 100));
         const updated = await jobRepo.findOneBy({ id: savedJob.id });
-        if (updated?.status === "COMPLETED") { recCompleted = true; break; }
+        if (updated?.status === "SUMMARIZING") { isSummarizing = true; break; }
       }
       await recWorker.stop();
-      expect(recCompleted).toBe(true);
+      expect(isSummarizing).toBe(true);
 
       // An AiSummaryEvent should now exist in DB (published by the outbox)
       const events = await eventRepo.find({ where: { recommendationJobId: savedJob.id } });
@@ -378,6 +394,19 @@ describe("AI Summary Outbox & Worker", () => {
       // It should also be in the HIGH Redis queue
       const queueLen = await redisClient.llen("queue:ai-summary:HIGH");
       expect(queueLen).toBe(1);
+
+      // Now start the AI summary worker — it should mark the RecommendationJob COMPLETED
+      const aiWorker = new AiSummaryWorker();
+      aiWorker.start();
+
+      let isCompleted = false;
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const updated = await jobRepo.findOneBy({ id: savedJob.id });
+        if (updated?.status === "COMPLETED") { isCompleted = true; break; }
+      }
+      await aiWorker.stop();
+      expect(isCompleted).toBe(true);
     }, 15000);
   });
 });

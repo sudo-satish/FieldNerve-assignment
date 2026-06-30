@@ -261,12 +261,14 @@ export class RecommendationWorker {
         .sort((a, b) => b.score - a.score)
         .slice(0, 50);
 
-      // 5. Atomically mark job COMPLETED + INSERT outbox event in ONE transaction.
-      //    This is the core of the Outbox Pattern guarantee:
-      //    either BOTH writes succeed or NEITHER does — no silent data loss.
+      // 5. Atomically mark job SUMMARIZING + INSERT outbox event in ONE transaction.
+      //    Status lifecycle: PENDING → PROCESSING → SUMMARIZING → COMPLETED
+      //    The job is NOT marked COMPLETED here — that only happens after the AI
+      //    summary worker finishes processing the outbox event. This ensures the
+      //    client-facing status accurately reflects where we are in the pipeline.
       let outboxEventId: string | null = null;
       await AppDataSource.transaction(async (manager) => {
-        job.status = "COMPLETED";
+        job.status = "SUMMARIZING";
         job.results = sortedResults;
         job.error = undefined;
         await manager.save(job);
@@ -281,7 +283,7 @@ export class RecommendationWorker {
         outboxEventId = outboxEvent.id;
       });
 
-      logger.info(`Job ${queueJob.jobId} completed with ${sortedResults.length} recommendations`);
+      logger.info(`Job ${queueJob.jobId} vendors scored (${sortedResults.length} results). Awaiting AI summarization.`);
 
       // 6. Push to Redis AFTER the transaction commits (best-effort).
       //    If this fails, reconcileStuckEvents() will rescue the PENDING outbox row.

@@ -7,6 +7,7 @@ import { Vendor } from "../../vendors/vendor.entity";
 import { VendorDocument } from "../../vendors/vendor-document.entity";
 import { RecommendationWorker } from "../recommendation-worker";
 import { RecommendationQueueService } from "../recommendation-queue.service";
+import { AiSummaryWorker } from "../../ai-summary/ai-summary-worker";
 import { redisClient } from "../../../config/redis";
 import { Client } from "pg";
 
@@ -245,15 +246,17 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       expect(triggerResponse.body.job).toHaveProperty("id");
       expect(triggerResponse.body.job.status).toBe("PENDING");
 
-      // Start the worker to process the job
+      // Start both workers — rec worker scores vendors, AI summary worker completes the job
       const worker = new RecommendationWorker();
+      const aiWorker = new AiSummaryWorker();
       worker.start();
+      aiWorker.start();
 
-      // Poll until the job is COMPLETED
+      // Poll until the job is COMPLETED (requires both workers to finish)
       let completed = false;
       let recsResponse;
 
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         recsResponse = await request(app).get(`/work-requirements/${req.id}/recommendations`);
         expect(recsResponse.status).toBe(200);
 
@@ -265,6 +268,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       }
 
       await worker.stop();
+      await aiWorker.stop();
 
       expect(completed).toBe(true);
       expect(recsResponse?.body.results.length).toBe(2);
@@ -318,14 +322,16 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       expect(triggerResponse.status).toBe(202);
 
       const worker = new RecommendationWorker();
+      const aiWorker = new AiSummaryWorker();
       // Set worker batch size to 5 to force chunking (12 vendors will take 3 batches)
       worker["batchSize"] = 5;
       worker.start();
+      aiWorker.start();
 
       let completed = false;
       let recsResponse;
 
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         recsResponse = await request(app).get(`/work-requirements/${req.id}/recommendations`);
         if (recsResponse.body.status === "COMPLETED") {
           completed = true;
@@ -335,6 +341,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       }
 
       await worker.stop();
+      await aiWorker.stop();
 
       expect(completed).toBe(true);
       // All 12 vendors should be returned in recommendations

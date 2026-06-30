@@ -2,6 +2,7 @@ import { redisClient } from "../../config/redis";
 import { AppDataSource } from "../../config/db";
 import { AiSummaryEvent } from "./ai-summary-event.entity";
 import { AiSummaryQueueService, AiSummaryQueueJob } from "./ai-summary-queue.service";
+import { RecommendationJob } from "../work-requirements/recommendation-job.entity";
 import { logger } from "../../config/logger";
 
 /**
@@ -102,11 +103,23 @@ export class AiSummaryWorker {
       // 4. Run AI processor (dummy stub)
       const summary = await this.dummyAiProcessor(event);
 
-      // 5. Mark COMPLETED — attach summary to payload
-      event.status = "COMPLETED";
-      event.payload = { ...(event.payload || {}), summary };
-      event.error = undefined;
-      await eventRepo.save(event);
+      // 5. Atomically: mark AiSummaryEvent COMPLETED + mark RecommendationJob COMPLETED.
+      //    Both succeed or both roll back — the rec job only reaches COMPLETED once
+      //    the AI summary is fully done. This closes the pipeline status lifecycle:
+      //    PENDING → PROCESSING → SUMMARIZING → COMPLETED
+      await AppDataSource.transaction(async (manager) => {
+        event.status = "COMPLETED";
+        event.payload = { ...(event.payload || {}), summary };
+        event.error = undefined;
+        await manager.save(AiSummaryEvent, event);
+
+        const recJob = await manager.findOneBy(RecommendationJob, { id: event.recommendationJobId });
+        if (recJob && recJob.status === "SUMMARIZING") {
+          recJob.status = "COMPLETED";
+          await manager.save(RecommendationJob, recJob);
+          logger.info(`[AI-Summary] RecommendationJob ${recJob.id} marked COMPLETED after AI summary.`);
+        }
+      });
 
       logger.info(
         `[AI-Summary] Event ${event.id} completed. Summary: "${summary.slice(0, 80)}..."`
@@ -142,6 +155,19 @@ export class AiSummaryWorker {
           event.attempts,
           errMsg
         );
+
+        // The vendor recommendations are still valid — mark the RecommendationJob
+        // COMPLETED so it doesn't stay stuck in SUMMARIZING forever.
+        const recJob = await AppDataSource.getRepository(RecommendationJob).findOneBy({
+          id: event.recommendationJobId,
+        });
+        if (recJob && recJob.status === "SUMMARIZING") {
+          recJob.status = "COMPLETED";
+          recJob.error = "AI summary failed permanently. Vendor recommendations are still available.";
+          await AppDataSource.getRepository(RecommendationJob).save(recJob);
+          logger.warn(`[AI-Summary] RecommendationJob ${recJob.id} marked COMPLETED (AI summary failed, DLQ).`);
+        }
+
         logger.error(
           `[AI-Summary] Event ${event.id} failed permanently. Moved to DLQ.`
         );

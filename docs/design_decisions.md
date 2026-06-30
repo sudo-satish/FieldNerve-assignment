@@ -69,13 +69,21 @@ Weights vary dynamically depending on the requirement's **Priority**:
 
 ### G. Outbox Pattern for AI Summary Event Publishing
 - **Decision**: When a recommendation job reaches `COMPLETED`, the worker wraps two writes in a **single `AppDataSource.transaction()`**:
-  1. `manager.save(job)` — mark `RecommendationJob` as `COMPLETED`
+  1. `manager.save(job)` — mark `RecommendationJob` as **`SUMMARIZING`** (not `COMPLETED`)
   2. `AiSummaryOutboxPublisher.createEventInTransaction(manager, ...)` — INSERT `AiSummaryEvent` (status=`PENDING`)
 
   After the transaction commits, a best-effort `enqueueToRedis()` pushes to `queue:ai-summary:<PRIORITY>`.
+  The AI Summary Worker transitions the `RecommendationJob` to **`COMPLETED`** once summarization finishes.
+- **Full status lifecycle**:
+  ```
+  PENDING → PROCESSING → SUMMARIZING → COMPLETED
+                               └──(AI DLQ, permanent failure)→ COMPLETED
+                                       (error note set; vendor data still available)
+  ```
+- **Why `SUMMARIZING` matters**: Without this intermediate status, the job would show `COMPLETED` to clients while the AI summarization pipeline is still running. `SUMMARIZING` communicates accurately where the job is in the pipeline.
 - **Why the transaction is critical**: Without it, a crash between the two `save()` calls leaves the job `COMPLETED` with no outbox row — the AI summary is silently lost forever with no way to recover. Wrapping both in one transaction guarantees **either both writes commit or neither does**.
 - **Redis is outside the transaction intentionally**: Redis cannot participate in a Postgres transaction. The push is best-effort; if it fails, `reconcileStuckEvents()` scans for `AiSummaryEvent` rows stuck in `PENDING` for >5 minutes and re-enqueues them. This gives **at-least-once delivery** without a distributed transaction.
-- **Tradeoff**: The Redis push after commit can produce a duplicate message if the process crashes between commit and push (rare). The **idempotency gate** (`if status === COMPLETED → skip`) in `AiSummaryWorker.processEvent()` makes duplicate delivery safe.
+- **Permanent AI failure handling**: If the AI summary exceeds max attempts and moves to DLQ, the `RecommendationJob` is still transitioned to `COMPLETED` with an error note — the vendor recommendations are valid and the job should not stay stuck in `SUMMARIZING` forever.
 
 ### H. Decoupled AI Summary Worker
 - **Decision**: Run a standalone `AiSummaryWorker` process (`npm run ai-summary-worker`) completely independent from both the API server and the recommendation worker. It pops jobs from `queue:ai-summary:CRITICAL → HIGH → MEDIUM → LOW` using the same strict priority-seek pattern.
