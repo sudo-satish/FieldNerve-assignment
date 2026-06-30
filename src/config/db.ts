@@ -3,6 +3,7 @@ import { DataSource } from "typeorm";
 import { User } from "../modules/users/user.entity";
 import { Vendor } from "../modules/vendors/vendor.entity";
 import { VendorDocument } from "../modules/vendors/vendor-document.entity";
+import { WorkRequirement } from "../modules/work-requirements/work-requirement.entity";
 import * as dotenv from "dotenv";
 
 dotenv.config();
@@ -18,7 +19,7 @@ export const AppDataSource = new DataSource({
   database: isTest ? "nervedb_test" : (process.env.DB_NAME || "nervedb"),
   synchronize: true, // Auto-create/sync table schema. Suitable for development/TDD.
   logging: false,
-  entities: [User, Vendor, VendorDocument],
+  entities: [User, Vendor, VendorDocument, WorkRequirement],
   migrations: [],
   subscribers: [],
 });

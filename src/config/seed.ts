@@ -1,6 +1,7 @@
 import { AppDataSource } from "./db";
 import { Vendor } from "../modules/vendors/vendor.entity";
 import { VendorDocument } from "../modules/vendors/vendor-document.entity";
+import { WorkRequirement } from "../modules/work-requirements/work-requirement.entity";
 import { logger } from "./logger";
 
 const dummyVendors = [
@@ -136,6 +137,41 @@ const dummyVendors = [
   },
 ];
 
+const dummyWorkRequirements = [
+  {
+    title: "Server Room Infrastructure Maintenance",
+    category: "IT",
+    location: "San Francisco, USA",
+    estimatedValue: 45000.0,
+    priority: "HIGH",
+    expectedStartDate: new Date("2027-08-15T00:00:00.000Z"),
+  },
+  {
+    title: "Quarterly Office Relocation Services",
+    category: "Logistics",
+    location: "Houston, USA",
+    estimatedValue: 15000.0,
+    priority: "LOW",
+    expectedStartDate: new Date("2027-09-01T00:00:00.000Z"),
+  },
+  {
+    title: "Annual Executive Conference Catering",
+    category: "Catering",
+    location: "Los Angeles, USA",
+    estimatedValue: 28000.0,
+    priority: "MEDIUM",
+    expectedStartDate: new Date("2027-07-20T00:00:00.000Z"),
+  },
+  {
+    title: "Facility Emergency Repair & HVAC Service",
+    category: "Maintenance",
+    location: "Chicago, USA",
+    estimatedValue: 12000.0,
+    priority: "CRITICAL",
+    expectedStartDate: new Date("2027-07-05T00:00:00.000Z"),
+  },
+];
+
 async function seed() {
   logger.info("Starting database seeding...");
   
@@ -145,9 +181,11 @@ async function seed() {
 
   const vendorRepository = AppDataSource.getRepository(Vendor);
   const docRepository = AppDataSource.getRepository(VendorDocument);
+  const reqRepository = AppDataSource.getRepository(WorkRequirement);
   
-  // Clean existing vendors and documents using QueryBuilder to avoid foreign key truncate conflicts
-  logger.info("Clearing existing documents and vendors...");
+  // Clean existing tables using QueryBuilder to avoid foreign key conflicts
+  logger.info("Clearing existing documents, vendors, and work requirements...");
+  await reqRepository.createQueryBuilder().delete().execute();
   await docRepository.createQueryBuilder().delete().execute();
   await vendorRepository.createQueryBuilder().delete().execute();
 
@@ -180,6 +218,12 @@ async function seed() {
       const doc = docRepository.create({ ...docData, vendorId: savedVendor.id });
       await docRepository.save(doc);
     }
+  }
+
+  logger.info(`Inserting ${dummyWorkRequirements.length} work requirements...`);
+  for (const reqData of dummyWorkRequirements) {
+    const requirement = reqRepository.create(reqData);
+    await reqRepository.save(requirement);
   }
 
   logger.info("Database seeded successfully!");
