@@ -219,6 +219,43 @@ If the circuit breaker is OPEN or AI summarization permanently fails (max 3 retr
 
 ---
 
+## Feature Checklist
+
+| Feature | Status | Details |
+|---------|--------|---------|
+| Functional Requirements | ✓ Met | Work requirement CRUD, vendor CRUD with documents, async recommendation scoring, AI summarization |
+| Edge Cases | ✓ Covered | Empty vendor catalogs, missing documents, vendor with no documents (neutral 50 score), exhausted retries, stuck jobs |
+| Failure Modes | ✓ HA | Stuck-job reconciler (5min timeout), dead letter queues, circuit breaker for LLM, graceful degradation |
+| Retry | ✓ Implemented | Exponential backoff (`min(30s, 1s × 2^attempt)`) + random jitter, max 3 attempts, then DLQ |
+| Dead Letter Queue | ✓ Inbuilt | Separate Redis lists for recommendation (`queue:recommendations:dlq`) and AI summary (`queue:ai-summary:dlq`) with reprocess scripts |
+| TDD | ✓ Done | Jest + Supertest; test suites for users, auth, vendors, vendor-documents, work-requirements, ai-summary, health |
+| Stuck-Job Reconciler | ✓ Inbuilt | Periodic poller (every 30s) detects jobs stuck in `PROCESSING` >5min, re-queues or DLQs them |
+| Observability | ✓ Done | Winston structured logging with request duration, worker job lifecycle logs, circuit breaker state transitions |
+| Project Structure | ✓ Modular | Feature-based modules under `src/modules/` (users, auth, vendors, work-requirements, ai-summary, health), each with own routes/controllers/services/entities |
+| Scalability | ✓ Done | Stateless API behind nginx load balancer; workers scale independently via Docker Compose replicas; keyset pagination prevents OOM at any dataset size |
+| Authentication & Authorization | ✓ Scratched surface | JWT access/refresh token flow with Redis blacklisting. No RBAC or fine-grained authorization |
+| In-Memory Cache | ✓ Redis | Redis used as both job queue backend and auth token blacklist store |
+| Node.js Cluster | ✓ Done | Multi-replica deployment via Docker Compose (not `cluster` module — each container is a separate OS process) |
+| Priority Queue | ✓ Implemented | 4 priority tiers (CRITICAL > HIGH > MEDIUM > LOW) using separate Redis lists per tier, polled in strict descending order |
+| Rate Limiting | ✓ Queue-level | Backpressure managed at the queue level — workers pop jobs at their own pace; API enqueues instantly (sub-10ms) |
+| Idempotency | ✓ Covered | Workers check job/event status before processing; already-`COMPLETED` jobs are skipped |
+| Health Check | ✓ Covered | `GET /health` returns `{ "status": "ok" }` — used by Docker health checks and load balancer |
+| Configuration & Secrets | ✓ Covered | `.env` file via `dotenv`; JWT secrets, DB creds, Redis host/port all externalized; `.env.example` provided |
+| API Data Validation | ✓ Middleware | Reusable `validate` middleware using **Zod** schemas; applied per-route for body/params validation |
+
+### Out of Scope
+
+| Area | Reasoning |
+|------|-----------|
+| **API Versioning** | Not implemented — all routes are unversioned. Add `/v1/` prefix when needed |
+| **API Gateway** | Not implemented — nginx acts as a reverse proxy / load balancer only |
+| **SSO** | Not implemented — only local JWT auth is supported |
+| **Email Verification on Registration** | Not implemented — users are created without email confirmation |
+| **RBAC** | Not implemented — no role-based access control; all authenticated users have equal access |
+| **Audit Trail** | Not implemented — recommendation job statuses are tracked but no full audit log of who triggered what |
+
+---
+
 ## Getting Started
 
 ### 1. Prerequisites
