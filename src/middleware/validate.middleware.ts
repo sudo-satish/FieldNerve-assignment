@@ -10,10 +10,16 @@ export const validate = (schema: ZodTypeAny) => {
         params: req.params,
       })) as any;
 
-      // Replace request data with parsed/coerced values
-      req.body = parsed.body;
-      req.query = parsed.query;
-      req.params = parsed.params;
+      // Replace request data with parsed/coerced values only if they were part of the schema
+      if ("body" in parsed) {
+        req.body = parsed.body;
+      }
+      if ("query" in parsed) {
+        req.query = parsed.query;
+      }
+      if ("params" in parsed) {
+        req.params = parsed.params;
+      }
 
       return next();
     } catch (error) {

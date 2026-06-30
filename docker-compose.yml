@@ -23,6 +23,8 @@ services:
       PGADMIN_DEFAULT_PASSWORD: adminpassword123
     ports:
       - "5050:80"
+    volumes:
+      - pgadmindata:/var/lib/pgadmin
     depends_on:
       - postgres
 
@@ -35,4 +37,6 @@ services:
 
 volumes:
   pgdata:
+    driver: local
+  pgadmindata:
     driver: local
