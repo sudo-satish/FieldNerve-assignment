@@ -6,6 +6,7 @@ import { RecommendationJob } from "../recommendation-job.entity";
 import { Vendor } from "../../vendors/vendor.entity";
 import { VendorDocument } from "../../vendors/vendor-document.entity";
 import { RecommendationWorker } from "../recommendation-worker";
+import { RecommendationQueueService } from "../recommendation-queue.service";
 import { redisClient } from "../../../config/redis";
 import { Client } from "pg";
 
@@ -124,9 +125,6 @@ describe("Work Requirement CRUD & Recommendation API", () => {
 
     it("should return 404 if not found", async () => {
       const response = await request(app).get("/work-requirements/9999");
-      if (response.status !== 404) {
-        console.error("DEBUG:", response.status, response.body);
-      }
       expect(response.status).toBe(404);
     });
   });
@@ -471,6 +469,90 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       expect(updatedJob?.status).toBe("COMPLETED");
 
       findSpy.mockRestore();
+    });
+
+    it("should reconcile and re-enqueue stuck jobs that have remaining attempts", async () => {
+      const reqRepository = AppDataSource.getRepository(WorkRequirement);
+      const jobRepository = AppDataSource.getRepository(RecommendationJob);
+      
+      const req = await reqRepository.save(reqRepository.create(testRequirement));
+
+      // Create a job in PROCESSING status
+      const job = jobRepository.create({
+        workRequirementId: req.id,
+        status: "PROCESSING",
+        attempts: 1,
+        results: [],
+      });
+      await jobRepository.save(job);
+
+      // Artificially modify updatedAt to be in the past (more than 5 mins ago)
+      const pastDate = new Date(Date.now() - 6 * 60 * 1000);
+      await jobRepository.update(job.id, { updatedAt: pastDate });
+
+      const queueService = new RecommendationQueueService();
+      // Configure short timeout for test
+      queueService.stuckJobTimeoutMs = 1000; // 1 second
+      
+      // Wait a bit to ensure Date.now() - updatedAt > 1 second
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      await queueService.reconcileStuckJobs();
+
+      // Verify DB job status is reset to PENDING
+      const updatedJob = await jobRepository.findOneBy({ id: job.id });
+      expect(updatedJob?.status).toBe("PENDING");
+
+      // Verify job was enqueued back to Redis
+      const queuedCount = await redisClient.llen("queue:recommendations");
+      expect(queuedCount).toBe(1);
+
+      const queuedStr = await redisClient.rpop("queue:recommendations");
+      const queuedJob = JSON.parse(queuedStr!);
+      expect(queuedJob.jobId).toBe(job.id);
+      expect(queuedJob.attempt).toBe(1);
+    });
+
+    it("should move stuck jobs to DLQ if they exceed max attempts", async () => {
+      const reqRepository = AppDataSource.getRepository(WorkRequirement);
+      const jobRepository = AppDataSource.getRepository(RecommendationJob);
+      
+      const req = await reqRepository.save(reqRepository.create(testRequirement));
+
+      // Create a job in PROCESSING status with 3 attempts
+      const job = jobRepository.create({
+        workRequirementId: req.id,
+        status: "PROCESSING",
+        attempts: 3,
+        results: [],
+      });
+      await jobRepository.save(job);
+
+      // Artificially modify updatedAt to be in the past (more than 5 mins ago)
+      const pastDate = new Date(Date.now() - 6 * 60 * 1000);
+      await jobRepository.update(job.id, { updatedAt: pastDate });
+
+      const queueService = new RecommendationQueueService();
+      queueService.stuckJobTimeoutMs = 1000; // 1 second
+      
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      await queueService.reconcileStuckJobs();
+
+      // Verify DB job status is FAILED
+      const updatedJob = await jobRepository.findOneBy({ id: job.id });
+      expect(updatedJob?.status).toBe("FAILED");
+      expect(updatedJob?.error).toContain("Job stuck in PROCESSING and exceeded max attempts (3).");
+
+      // Verify it was enqueued to Redis DLQ
+      const dlqCount = await redisClient.llen("queue:recommendations:dlq");
+      expect(dlqCount).toBe(1);
+
+      const dlqJobStr = await redisClient.rpop("queue:recommendations:dlq");
+      const dlqJob = JSON.parse(dlqJobStr!);
+      expect(dlqJob.jobId).toBe(job.id);
+      expect(dlqJob.attempt).toBe(3);
+      expect(dlqJob.error).toContain("Job stuck in PROCESSING and exceeded max attempts (3).");
     });
   });
 });

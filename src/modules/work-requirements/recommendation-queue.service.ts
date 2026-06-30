@@ -1,5 +1,8 @@
 import { redisClient } from "../../config/redis";
 import { logger } from "../../config/logger";
+import { AppDataSource } from "../../config/db";
+import { RecommendationJob } from "./recommendation-job.entity";
+import { LessThan } from "typeorm";
 
 export interface QueueJob {
   jobId: string;
@@ -14,6 +17,9 @@ export class RecommendationQueueService {
   private baseDelayMs = 1000; // 1 second
   private maxDelayMs = 30000; // 30 seconds
   private pollInterval: NodeJS.Timeout | null = null;
+  private lastReconciliationTime = 0;
+  public stuckJobTimeoutMs = 5 * 60 * 1000; // 5 minutes
+  private maxAttempts = 3;
 
   async enqueueDeadLetter(jobId: string, workRequirementId: number, attempt: number, error: string): Promise<void> {
     const deadLetterJob = {
@@ -63,8 +69,50 @@ export class RecommendationQueueService {
           logger.info(`Promoted delayed job ${job.jobId} to active queue`);
         }
       }
+
+      // Stuck Job Reconciliation check every 30 seconds
+      if (now - this.lastReconciliationTime > 30000) {
+        this.lastReconciliationTime = now;
+        await this.reconcileStuckJobs();
+      }
     } catch (err) {
       logger.error("Failed to poll delayed jobs:", err);
+    }
+  }
+
+  async reconcileStuckJobs(): Promise<void> {
+    try {
+      const jobRepo = AppDataSource.getRepository(RecommendationJob);
+      const cutoffTime = new Date(Date.now() - this.stuckJobTimeoutMs);
+      
+      const stuckJobs = await jobRepo.find({
+        where: {
+          status: "PROCESSING",
+          updatedAt: LessThan(cutoffTime),
+        },
+      });
+
+      if (stuckJobs.length === 0) return;
+
+      logger.info(`Reconciler: Found ${stuckJobs.length} stuck PROCESSING jobs.`);
+
+      for (const job of stuckJobs) {
+        if (job.attempts < this.maxAttempts) {
+          logger.warn(`Reconciler: Job ${job.id} stuck. Re-enqueuing to active queue (attempts: ${job.attempts}/${this.maxAttempts})`);
+          job.status = "PENDING";
+          await jobRepo.save(job);
+          await this.enqueue(job.id, job.workRequirementId, job.attempts);
+        } else {
+          logger.error(`Reconciler: Job ${job.id} exceeded max attempts (${job.attempts}). Moving to DLQ.`);
+          job.status = "FAILED";
+          const errMsg = `Job stuck in PROCESSING and exceeded max attempts (${this.maxAttempts}).`;
+          job.error = errMsg;
+          await jobRepo.save(job);
+          await this.enqueueDeadLetter(job.id, job.workRequirementId, job.attempts, errMsg);
+        }
+      }
+    } catch (err) {
+      logger.error("Failed to reconcile stuck jobs:", err);
     }
   }
 

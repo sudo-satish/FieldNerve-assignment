@@ -27,6 +27,10 @@ This document outlines the architectural decisions, math logic, and tradeoffs im
 - **Decision**: The worker queries vendors from PostgreSQL in batches of 100 using keyset pagination (`id > lastSeenId`) and category filters rather than fetching all active vendors into memory or using `skip/offset` pagination.
 - **Rationale**: Offset pagination (`skip/offset`) degrades significantly in speed for late-stage offsets (e.g. querying records past 500,000) because the database still has to scan and discard all preceding rows. Keyset pagination utilizes the primary key index directly, guaranteeing $O(\log N)$ query speed throughout the entire dataset. In-memory footprint is bound strictly to $O(BatchSize)$ preventing OOM.
 
+### F. Stuck Job Reconciler
+- **Decision**: Run a periodic poller/reconciler inside the queue scheduler that searches PostgreSQL for jobs stuck in `PROCESSING` status for over 5 minutes.
+- **Rationale**: If a worker process crashes, terminates, or gets killed mid-job, the job is popped from Redis but remains stuck in the database as `PROCESSING`. The reconciler automatically detects these jobs, resets their database status, and re-queues them to Redis (or routes them to the DLQ if they exceed max attempts).
+
 ---
 
 ## 2. Recommendation Scoring Engine Decisions
