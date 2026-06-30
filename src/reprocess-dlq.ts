@@ -1,6 +1,7 @@
 import { redisClient } from "./config/redis";
 import { AppDataSource } from "./config/db";
 import { RecommendationJob } from "./modules/work-requirements/recommendation-job.entity";
+import { WorkRequirement } from "./modules/work-requirements/work-requirement.entity";
 import { logger } from "./config/logger";
 
 async function reprocessDlq() {
@@ -38,16 +39,23 @@ async function reprocessDlq() {
         await jobRepo.save(dbJob);
       }
 
+      // Query work requirement to get priority
+      const reqRepo = AppDataSource.getRepository(WorkRequirement);
+      const req = await reqRepo.findOneBy({ id: dlqJob.workRequirementId });
+      const priority = req ? req.priority : "MEDIUM";
+
       // 2. Format job payload for active queue (reset attempt count to 0)
       const activeJob = {
         jobId: dlqJob.jobId,
         workRequirementId: dlqJob.workRequirementId,
+        priority,
         attempt: 0,
       };
 
       // 3. Enqueue to active list
-      await redisClient.rpush(queueKey, JSON.stringify(activeJob));
-      logger.info(`Promoted job ${dlqJob.jobId} from DLQ back to active queue`);
+      const targetQueueKey = `queue:recommendations:${priority.toUpperCase()}`;
+      await redisClient.rpush(targetQueueKey, JSON.stringify(activeJob));
+      logger.info(`Promoted job ${dlqJob.jobId} from DLQ back to active queue ${targetQueueKey}`);
       reprocessedCount++;
     } catch (err) {
       logger.error(`Failed to reprocess DLQ job payload: ${jobStr}`, err);

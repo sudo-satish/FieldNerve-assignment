@@ -2,16 +2,17 @@ import { redisClient } from "../../config/redis";
 import { logger } from "../../config/logger";
 import { AppDataSource } from "../../config/db";
 import { RecommendationJob } from "./recommendation-job.entity";
+import { WorkRequirement } from "./work-requirement.entity";
 import { LessThan } from "typeorm";
 
 export interface QueueJob {
   jobId: string;
   workRequirementId: number;
+  priority: string;
   attempt: number;
 }
 
 export class RecommendationQueueService {
-  private queueKey = "queue:recommendations";
   private delayedKey = "queue:recommendations:delayed";
   private dlqKey = "queue:recommendations:dlq";
   private baseDelayMs = 1000; // 1 second
@@ -33,14 +34,20 @@ export class RecommendationQueueService {
     logger.warn(`Job ${jobId} moved to DLQ (attempts: ${attempt}) due to error: ${error}`);
   }
 
-  async enqueue(jobId: string, workRequirementId: number, attempt = 0): Promise<void> {
-    const job: QueueJob = { jobId, workRequirementId, attempt };
-    await redisClient.rpush(this.queueKey, JSON.stringify(job));
-    logger.info(`Enqueued job ${jobId} to active queue (attempt ${attempt})`);
+  getQueueKey(priority: string): string {
+    const p = (priority || "MEDIUM").toUpperCase();
+    return `queue:recommendations:${p}`;
   }
 
-  async enqueueDelayed(jobId: string, workRequirementId: number, attempt: number): Promise<number> {
-    const job: QueueJob = { jobId, workRequirementId, attempt };
+  async enqueue(jobId: string, workRequirementId: number, priority: string, attempt = 0): Promise<void> {
+    const job: QueueJob = { jobId, workRequirementId, priority, attempt };
+    const queueKey = this.getQueueKey(priority);
+    await redisClient.rpush(queueKey, JSON.stringify(job));
+    logger.info(`Enqueued job ${jobId} to active queue ${queueKey} (attempt ${attempt})`);
+  }
+
+  async enqueueDelayed(jobId: string, workRequirementId: number, priority: string, attempt: number): Promise<number> {
+    const job: QueueJob = { jobId, workRequirementId, priority, attempt };
     
     // Exponential backoff math: delay = min(maxDelay, baseDelay * 2^attempt)
     const delay = Math.min(this.maxDelayMs, this.baseDelayMs * Math.pow(2, attempt));
@@ -64,9 +71,10 @@ export class RecommendationQueueService {
         // Atomic zrem to ensure only one worker/poller pulls it
         const removed = await redisClient.zrem(this.delayedKey, jobStr);
         if (removed > 0) {
-          await redisClient.rpush(this.queueKey, jobStr);
           const job = JSON.parse(jobStr) as QueueJob;
-          logger.info(`Promoted delayed job ${job.jobId} to active queue`);
+          const queueKey = this.getQueueKey(job.priority);
+          await redisClient.rpush(queueKey, jobStr);
+          logger.info(`Promoted delayed job ${job.jobId} to active queue ${queueKey}`);
         }
       }
 
@@ -96,12 +104,16 @@ export class RecommendationQueueService {
 
       logger.info(`Reconciler: Found ${stuckJobs.length} stuck PROCESSING jobs.`);
 
+      const reqRepo = AppDataSource.getRepository(WorkRequirement);
       for (const job of stuckJobs) {
         if (job.attempts < this.maxAttempts) {
+          const req = await reqRepo.findOneBy({ id: job.workRequirementId });
+          const priority = req ? req.priority : "MEDIUM";
+          
           logger.warn(`Reconciler: Job ${job.id} stuck. Re-enqueuing to active queue (attempts: ${job.attempts}/${this.maxAttempts})`);
           job.status = "PENDING";
           await jobRepo.save(job);
-          await this.enqueue(job.id, job.workRequirementId, job.attempts);
+          await this.enqueue(job.id, job.workRequirementId, priority, job.attempts);
         } else {
           logger.error(`Reconciler: Job ${job.id} exceeded max attempts (${job.attempts}). Moving to DLQ.`);
           job.status = "FAILED";

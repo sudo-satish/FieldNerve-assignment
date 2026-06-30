@@ -37,7 +37,11 @@ export class RecommendationWorker {
     while (this.running) {
       try {
         // RPOP from active queue (polling pattern for high mock compatibility and non-blocking safety)
-        const jobStr = await redisClient.rpop("queue:recommendations");
+        let jobStr = await redisClient.rpop("queue:recommendations:CRITICAL");
+        if (!jobStr) jobStr = await redisClient.rpop("queue:recommendations:HIGH");
+        if (!jobStr) jobStr = await redisClient.rpop("queue:recommendations:MEDIUM");
+        if (!jobStr) jobStr = await redisClient.rpop("queue:recommendations:LOW");
+
         if (!jobStr) {
           // Sleep for 100ms when queue is empty to avoid high CPU usage
           await new Promise((resolve) => setTimeout(resolve, 100));
@@ -272,7 +276,7 @@ export class RecommendationWorker {
         await jobRepo.save(job);
 
         // Schedule delayed retry
-        await this.queueService.enqueueDelayed(job.id, queueJob.workRequirementId, job.attempts);
+        await this.queueService.enqueueDelayed(job.id, queueJob.workRequirementId, queueJob.priority, job.attempts);
       } else {
         // Max attempts reached, mark as FAILED
         job.status = "FAILED";

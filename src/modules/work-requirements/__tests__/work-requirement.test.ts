@@ -43,6 +43,10 @@ beforeEach(async () => {
   await redisClient.del("queue:recommendations");
   await redisClient.del("queue:recommendations:delayed");
   await redisClient.del("queue:recommendations:dlq");
+  await redisClient.del("queue:recommendations:LOW");
+  await redisClient.del("queue:recommendations:MEDIUM");
+  await redisClient.del("queue:recommendations:HIGH");
+  await redisClient.del("queue:recommendations:CRITICAL");
 
   // Clear tables in reverse dependency order
   const reqRepository = AppDataSource.getRepository(WorkRequirement);
@@ -458,6 +462,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       await worker["processJob"]({
         jobId: job.id,
         workRequirementId: req.id,
+        priority: "HIGH",
         attempt: 1,
       });
 
@@ -504,10 +509,10 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       expect(updatedJob?.status).toBe("PENDING");
 
       // Verify job was enqueued back to Redis
-      const queuedCount = await redisClient.llen("queue:recommendations");
+      const queuedCount = await redisClient.llen("queue:recommendations:HIGH");
       expect(queuedCount).toBe(1);
 
-      const queuedStr = await redisClient.rpop("queue:recommendations");
+      const queuedStr = await redisClient.rpop("queue:recommendations:HIGH");
       const queuedJob = JSON.parse(queuedStr!);
       expect(queuedJob.jobId).toBe(job.id);
       expect(queuedJob.attempt).toBe(1);
@@ -553,6 +558,65 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       expect(dlqJob.jobId).toBe(job.id);
       expect(dlqJob.attempt).toBe(3);
       expect(dlqJob.error).toContain("Job stuck in PROCESSING and exceeded max attempts (3).");
+    });
+
+    it("should process jobs in strict priority order (CRITICAL > HIGH > MEDIUM > LOW)", async () => {
+      const reqRepository = AppDataSource.getRepository(WorkRequirement);
+      const jobRepository = AppDataSource.getRepository(RecommendationJob);
+
+      // Create requirements with different priorities
+      const reqLow = await reqRepository.save(reqRepository.create({ ...testRequirement, title: "Low Req", priority: "LOW" }));
+      const reqMedium = await reqRepository.save(reqRepository.create({ ...testRequirement, title: "Medium Req", priority: "MEDIUM" }));
+      const reqHigh = await reqRepository.save(reqRepository.create({ ...testRequirement, title: "High Req", priority: "HIGH" }));
+      const reqCritical = await reqRepository.save(reqRepository.create({ ...testRequirement, title: "Critical Req", priority: "CRITICAL" }));
+
+      const queueService = new RecommendationQueueService();
+
+      // Create recommendation jobs
+      const jobLow = await jobRepository.save(jobRepository.create({ workRequirementId: reqLow.id, status: "PENDING" }));
+      const jobMedium = await jobRepository.save(jobRepository.create({ workRequirementId: reqMedium.id, status: "PENDING" }));
+      const jobHigh = await jobRepository.save(jobRepository.create({ workRequirementId: reqHigh.id, status: "PENDING" }));
+      const jobCritical = await jobRepository.save(jobRepository.create({ workRequirementId: reqCritical.id, status: "PENDING" }));
+
+      // Enqueue them out of order
+      await queueService.enqueue(jobLow.id, reqLow.id, "LOW");
+      await queueService.enqueue(jobMedium.id, reqMedium.id, "MEDIUM");
+      await queueService.enqueue(jobCritical.id, reqCritical.id, "CRITICAL");
+      await queueService.enqueue(jobHigh.id, reqHigh.id, "HIGH");
+
+      // Verify they got routed to different lists in Redis
+      expect(await redisClient.llen("queue:recommendations:LOW")).toBe(1);
+      expect(await redisClient.llen("queue:recommendations:MEDIUM")).toBe(1);
+      expect(await redisClient.llen("queue:recommendations:HIGH")).toBe(1);
+      expect(await redisClient.llen("queue:recommendations:CRITICAL")).toBe(1);
+
+      // Consume one by one and assert the worker pops them in priority order
+      const worker = new RecommendationWorker();
+      const processedJobIds: string[] = [];
+
+      // Spy on processJob to track the order of calls
+      const processSpy = jest.spyOn(worker as any, "processJob").mockImplementation(async (queueJob: any) => {
+        processedJobIds.push(queueJob.jobId);
+      });
+
+      worker.start();
+
+      let attempts = 0;
+      while (processedJobIds.length < 4 && attempts < 30) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        attempts++;
+      }
+
+      await worker.stop();
+      processSpy.mockRestore();
+
+      // Assert that critical was processed first, then high, then medium, then low
+      expect(processedJobIds).toEqual([
+        jobCritical.id,
+        jobHigh.id,
+        jobMedium.id,
+        jobLow.id,
+      ]);
     });
   });
 });

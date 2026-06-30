@@ -59,13 +59,18 @@ export class WorkRequirementService {
   }
 
   async triggerRecommendationJob(workRequirementId: number): Promise<RecommendationJob> {
+    const requirement = await this.requirementRepository.findOneBy({ id: workRequirementId });
+    if (!requirement) {
+      throw new Error(`Work requirement ${workRequirementId} not found`);
+    }
+
     const job = this.jobRepository.create({
       workRequirementId,
       status: "PENDING",
       attempts: 0,
     });
     const savedJob = await this.jobRepository.save(job);
-    await this.queueService.enqueue(savedJob.id, workRequirementId);
+    await this.queueService.enqueue(savedJob.id, workRequirementId, requirement.priority);
     return savedJob;
   }
 }
