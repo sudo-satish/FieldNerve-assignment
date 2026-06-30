@@ -12,7 +12,7 @@ export interface AuthenticatedRequest extends Request {
 
 const authService = new AuthService();
 
-export const authMiddleware = (
+export const authMiddleware = async (
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
@@ -25,7 +25,7 @@ export const authMiddleware = (
   const token = authHeader.split(" ")[1];
 
   // Check if token has been blacklisted (logged out)
-  if (authService.isBlacklisted(token)) {
+  if (await authService.isBlacklisted(token)) {
     return res.status(401).json({ message: "Token has been revoked" });
   }
 

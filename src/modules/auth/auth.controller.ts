@@ -68,7 +68,7 @@ export class AuthController {
     const accessToken = authHeader ? authHeader.split(" ")[1] : undefined;
 
     try {
-      this.authService.logout(accessToken, refreshToken);
+      await this.authService.logout(accessToken, refreshToken);
       return res.status(200).json({ message: "Logged out successfully" });
     } catch (error) {
       logger.error("Logout failed: " + error);

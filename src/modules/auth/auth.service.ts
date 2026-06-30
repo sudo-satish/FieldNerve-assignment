@@ -2,10 +2,10 @@ import { AppDataSource } from "../../config/db";
 import { User } from "../users/user.entity";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { redisClient } from "../../config/redis";
 
 export class AuthService {
   private userRepository = AppDataSource.getRepository(User);
-  private static blacklist = new Set<string>();
 
   private getAccessSecret(): string {
     return process.env.JWT_ACCESS_SECRET || "default_access_secret";
@@ -60,7 +60,7 @@ export class AuthService {
   }
 
   async refresh(refreshToken: string): Promise<string | null> {
-    if (this.isBlacklisted(refreshToken)) {
+    if (await this.isBlacklisted(refreshToken)) {
       return null;
     }
 
@@ -72,17 +72,20 @@ export class AuthService {
     }
   }
 
-  logout(accessToken?: string, refreshToken?: string): void {
+  async logout(accessToken?: string, refreshToken?: string): Promise<void> {
+    const oneDayInSeconds = 24 * 60 * 60;
+    const sevenDaysInSeconds = 7 * 24 * 60 * 60;
     if (accessToken) {
-      AuthService.blacklist.add(accessToken);
+      await redisClient.set(`blacklist:${accessToken}`, "1", "EX", oneDayInSeconds);
     }
     if (refreshToken) {
-      AuthService.blacklist.add(refreshToken);
+      await redisClient.set(`blacklist:${refreshToken}`, "1", "EX", sevenDaysInSeconds);
     }
   }
 
-  isBlacklisted(token: string): boolean {
-    return AuthService.blacklist.has(token);
+  async isBlacklisted(token: string): Promise<boolean> {
+    const result = await redisClient.get(`blacklist:${token}`);
+    return result !== null;
   }
 
   private generateAccessToken(id: number, email: string): string {
