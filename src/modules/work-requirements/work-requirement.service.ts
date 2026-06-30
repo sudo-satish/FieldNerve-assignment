@@ -6,10 +6,12 @@ export interface RecommendationBreakdown {
   ratingScore: number;
   locationScore: number;
   documentScore: number;
+  budgetScore: number;
   weightsApplied: {
     rating: number;
     location: number;
     documents: number;
+    budget: number;
   };
   explanation: string;
 }
@@ -58,31 +60,36 @@ export class WorkRequirementService {
       (vendor) => vendor.category.toLowerCase() === requirement.category.toLowerCase()
     );
 
-    // 2. Define weights based on priority
-    let ratingWeight = 0.30;
-    let locationWeight = 0.40;
-    let documentWeight = 0.30;
+    // 2. Define weights based on priority (rating, location, documents, budget)
+    let ratingWeight = 0.20;
+    let locationWeight = 0.30;
+    let documentWeight = 0.20;
+    let budgetWeight = 0.30;
 
     switch (requirement.priority.toUpperCase()) {
       case "LOW":
-        ratingWeight = 0.20;
-        locationWeight = 0.60;
-        documentWeight = 0.20;
+        ratingWeight = 0.15;
+        locationWeight = 0.40;
+        documentWeight = 0.15;
+        budgetWeight = 0.30;
         break;
       case "MEDIUM":
-        ratingWeight = 0.30;
-        locationWeight = 0.40;
-        documentWeight = 0.30;
+        ratingWeight = 0.20;
+        locationWeight = 0.30;
+        documentWeight = 0.20;
+        budgetWeight = 0.30;
         break;
       case "HIGH":
-        ratingWeight = 0.40;
-        locationWeight = 0.30;
+        ratingWeight = 0.30;
+        locationWeight = 0.25;
         documentWeight = 0.30;
+        budgetWeight = 0.15;
         break;
       case "CRITICAL":
-        ratingWeight = 0.50;
+        ratingWeight = 0.40;
         locationWeight = 0.20;
         documentWeight = 0.30;
+        budgetWeight = 0.10;
         break;
     }
 
@@ -131,18 +138,41 @@ export class WorkRequirementService {
         docDetail = `${compliantCount}/${totalDocs} compliant (verified & unexpired)`;
       }
 
+      // D. Budget Compatibility Score
+      let budgetScore = 10.0;
+      let budgetDetail = "exceeds estimated value significantly";
+
+      if (vendor.rate <= requirement.estimatedValue) {
+        budgetScore = 100.0;
+        budgetDetail = "within estimated value";
+      } else {
+        const exceedRatio = (vendor.rate - requirement.estimatedValue) / requirement.estimatedValue;
+        if (exceedRatio <= 0.20) {
+          budgetScore = 70.0;
+          budgetDetail = `exceeds estimated value by ${(exceedRatio * 100).toFixed(1)}% (<= 20%)`;
+        } else if (exceedRatio <= 0.50) {
+          budgetScore = 40.0;
+          budgetDetail = `exceeds estimated value by ${(exceedRatio * 100).toFixed(1)}% (<= 50%)`;
+        } else {
+          budgetDetail = `exceeds estimated value by ${(exceedRatio * 100).toFixed(1)}% (> 50%)`;
+        }
+      }
+
       // 4. Final Weighted Score calculation
       const finalScore =
         ratingScore * ratingWeight +
         locationScore * locationWeight +
-        documentScore * documentWeight;
+        documentScore * documentWeight +
+        budgetScore * budgetWeight;
 
       const explanation = `Vendor '${vendor.name}' matches category '${requirement.category}' and is ACTIVE. ` +
-        `Rating Score is ${ratingScore.toFixed(1)}/100 (based on rating ${vendor.rating}/5). ` +
-        `Location Score is ${locationScore.toFixed(1)}/100 (relation: ${locationMatchDetail}). ` +
-        `Document Score is ${documentScore.toFixed(1)}/100 (status: ${docDetail}). ` +
+        `Rating Score: ${ratingScore.toFixed(1)}/100 (based on rating ${vendor.rating}/5). ` +
+        `Location Score: ${locationScore.toFixed(1)}/100 (relation: ${locationMatchDetail}). ` +
+        `Document Score: ${documentScore.toFixed(1)}/100 (status: ${docDetail}). ` +
+        `Budget Compatibility Score: ${budgetScore.toFixed(1)}/100 (vendor rate: ${vendor.rate}, requirement estimated value: ${requirement.estimatedValue} - ${budgetDetail}). ` +
         `Applying priority ${requirement.priority} weights (Rating: ${(ratingWeight * 100).toFixed(0)}%, ` +
-        `Location: ${(locationWeight * 100).toFixed(0)}%, Documents: ${(documentWeight * 100).toFixed(0)}%), ` +
+        `Location: ${(locationWeight * 100).toFixed(0)}%, Documents: ${(documentWeight * 100).toFixed(0)}%, ` +
+        `Budget: ${(budgetWeight * 100).toFixed(0)}%), ` +
         `the final recommendation score is ${finalScore.toFixed(2)}/100.`;
 
       // Remove the documents relation from returned vendor object to keep response payload clean
@@ -155,10 +185,12 @@ export class WorkRequirementService {
           ratingScore: parseFloat(ratingScore.toFixed(2)),
           locationScore: parseFloat(locationScore.toFixed(2)),
           documentScore: parseFloat(documentScore.toFixed(2)),
+          budgetScore: parseFloat(budgetScore.toFixed(2)),
           weightsApplied: {
             rating: ratingWeight,
             location: locationWeight,
             documents: documentWeight,
+            budget: budgetWeight,
           },
           explanation,
         },

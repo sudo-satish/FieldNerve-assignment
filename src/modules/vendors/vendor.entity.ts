@@ -30,6 +30,9 @@ export class Vendor {
   @Column({ type: "float", default: 0.0 })
   rating!: number;
 
+  @Column({ type: "float", default: 0.0 })
+  rate!: number;
+
   @Column({ default: "ACTIVE" })
   currentStatus!: string;
 

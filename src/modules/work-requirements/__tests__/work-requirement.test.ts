@@ -180,7 +180,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       // Create a requirement for "IT" in New York, USA
       const req = await reqRepository.save(reqRepository.create(testRequirement));
 
-      // Vendor A: Active, IT category, 4.0 rating, location exact match, no documents
+      // Vendor A: Active, IT category, 4.0 rating, location exact match, no documents, rate 120000.0 (<= 150000.0)
       await vendorRepository.save(
         vendorRepository.create({
           name: "Vendor A",
@@ -191,11 +191,12 @@ describe("Work Requirement CRUD & Recommendation API", () => {
           contactPhone: "123",
           operatingLocation: "New York, USA",
           rating: 4.0,
+          rate: 120000.0,
           currentStatus: "ACTIVE",
         })
       );
 
-      // Vendor B: Active, IT category, 5.0 rating, location same country, 1 verified doc, 1 expired doc
+      // Vendor B: Active, IT category, 5.0 rating, location same country, 1 verified doc, 1 expired doc, rate 180000.0 (exceeds by 20%)
       const vendorB = await vendorRepository.save(
         vendorRepository.create({
           name: "Vendor B",
@@ -206,6 +207,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
           contactPhone: "456",
           operatingLocation: "San Francisco, USA",
           rating: 5.0,
+          rate: 180000.0,
           currentStatus: "ACTIVE",
         })
       );
@@ -237,6 +239,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
           contactPhone: "789",
           operatingLocation: "New York, USA",
           rating: 4.5,
+          rate: 100000.0,
           currentStatus: "INACTIVE",
         })
       );
@@ -252,6 +255,7 @@ describe("Work Requirement CRUD & Recommendation API", () => {
           contactPhone: "000",
           operatingLocation: "New York, USA",
           rating: 4.8,
+          rate: 100000.0,
           currentStatus: "ACTIVE",
         })
       );
@@ -267,39 +271,44 @@ describe("Work Requirement CRUD & Recommendation API", () => {
       const recs = response.body;
 
       // Let's verify the scores math:
-      // Req is HIGH priority. Weights: Rating = 0.40, Location = 0.30, Documents = 0.30
+      // Req is HIGH priority. Weights: Rating = 0.30, Location = 0.25, Documents = 0.30, Budget = 0.15
 
       // Vendor A:
       // Rating score: (4.0 / 5.0) * 100 = 80.0
       // Location score: exact match ("New York, USA") = 100.0
       // Document score: no docs = 50.0
-      // Final A = 80.0 * 0.40 + 100.0 * 0.30 + 50.0 * 0.30 = 32.0 + 30.0 + 15.0 = 77.0
+      // Budget score: 120000 <= 150000 = 100.0
+      // Final A = 80.0 * 0.30 + 100.0 * 0.25 + 50.0 * 0.30 + 100.0 * 0.15 = 24.0 + 25.0 + 15.0 + 15.0 = 79.0
 
       // Vendor B:
       // Rating score: (5.0 / 5.0) * 100 = 100.0
       // Location score: same country ("San Francisco, USA") = 50.0
       // Document score: 1 of 2 compliant = 50.0
-      // Final B = 100.0 * 0.40 + 50.0 * 0.30 + 50.0 * 0.30 = 40.0 + 15.0 + 15.0 = 70.0
+      // Budget score: exceeds by 20% = 70.0
+      // Final B = 100.0 * 0.30 + 50.0 * 0.25 + 50.0 * 0.30 + 70.0 * 0.15 = 30.0 + 12.5 + 15.0 + 10.5 = 68.0
 
-      // Check sorting order (Vendor A has 77.00, Vendor B has 70.00, so A should be first)
+      // Check sorting order (Vendor A has 79.00, Vendor B has 68.00, so A should be first)
       expect(recs[0].vendor.name).toBe("Vendor A");
-      expect(recs[0].score).toBe(77.0);
+      expect(recs[0].score).toBe(79.0);
       expect(recs[0].breakdown.ratingScore).toBe(80.0);
       expect(recs[0].breakdown.locationScore).toBe(100.0);
       expect(recs[0].breakdown.documentScore).toBe(50.0);
+      expect(recs[0].breakdown.budgetScore).toBe(100.0);
 
       expect(recs[1].vendor.name).toBe("Vendor B");
-      expect(recs[1].score).toBe(70.0);
+      expect(recs[1].score).toBe(68.0);
       expect(recs[1].breakdown.ratingScore).toBe(100.0);
       expect(recs[1].breakdown.locationScore).toBe(50.0);
       expect(recs[1].breakdown.documentScore).toBe(50.0);
+      expect(recs[1].breakdown.budgetScore).toBe(70.0);
 
       // Verify explanation details
       expect(recs[0].breakdown.explanation).toContain("Vendor 'Vendor A' matches category 'IT' and is ACTIVE.");
-      expect(recs[0].breakdown.explanation).toContain("Rating Score is 80.0/100");
-      expect(recs[0].breakdown.explanation).toContain("Location Score is 100.0/100");
-      expect(recs[0].breakdown.explanation).toContain("Document Score is 50.0/100");
-      expect(recs[0].breakdown.explanation).toContain("final recommendation score is 77.00/100");
+      expect(recs[0].breakdown.explanation).toContain("Rating Score: 80.0/100");
+      expect(recs[0].breakdown.explanation).toContain("Location Score: 100.0/100");
+      expect(recs[0].breakdown.explanation).toContain("Document Score: 50.0/100");
+      expect(recs[0].breakdown.explanation).toContain("Budget Compatibility Score: 100.0/100");
+      expect(recs[0].breakdown.explanation).toContain("final recommendation score is 79.00/100");
     });
   });
 });
