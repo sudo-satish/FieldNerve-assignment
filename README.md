@@ -1,217 +1,281 @@
-# NerveField API - Express.js, TypeScript, TypeORM, and PostgreSQL (TDD Setup)
+# NerveField API — Vendor Recommendation & AI Summarization Engine
 
-This is a boilerplate configuration for an Express.js API built with TypeScript, TypeORM, and PostgreSQL, designed to support Test-Driven Development (TDD) out-of-the-box. The local database environment is configured to run using **Podman** (or Docker).
+Express.js API with TypeScript, TypeORM, and PostgreSQL for managing work requirements, vendor discovery, multi-dimensional scoring, and AI-powered summarization via decoupled background workers.
 
 ---
 
 ## Technical Stack
 - **Runtime & Language**: Node.js & TypeScript
 - **Framework**: Express.js
-- **ORM**: TypeORM
+- **ORM**: TypeORM (with DataSource pattern)
 - **Database**: PostgreSQL (v16)
+- **Queue Backend**: Redis (self-managed, no BullMQ)
+- **Auth**: JWT (access + refresh tokens) with Redis blacklisting
 - **Testing (TDD)**: Jest & Supertest
-- **Containerization**: Podman Compose / Docker Compose
+- **Containerization**: Docker Compose (multi-service: API, workers, nginx, postgres, redis)
+- **Validation**: Zod schemas
 
 ---
 
-## Directory Structure
-```text
-NerveField/
-├── src/
-│   ├── __tests__/          # Integration and unit tests
-│   │   ├── app.test.ts     # General application tests
-│   │   └── user.test.ts    # Database-connected CRUD tests
-│   ├── config/
-│   │   └── db.ts           # TypeORM DataSource setup
-│   ├── entity/
-│   │   └── User.ts         # Sample database entity
-│   ├── app.ts              # Express configuration & routes
-│   └── index.ts            # App entry point (connects DB & starts listener)
-├── tsconfig.json           # TypeScript configuration
-├── jest.config.ts          # Jest configuration
-├── docker-compose.yml      # Podman/Docker Compose configuration
-├── .env                    # Environment variables (created from .env.example)
-└── README.md               # Setup and development instructions
+## Project Architecture
+
+![Architecture Design](assets/ArchitectureDesign.png)
+
+The system uses a **decoupled async worker architecture**. The Express API is kept lightweight — it validates requests, persists entities, and enqueues background jobs to Redis. Two standalone worker processes consume these jobs:
+
+1. **Recommendation Worker** (`npm run worker`) — scores vendors using a multi-dimensional algorithm, writes results via the outbox pattern.
+2. **AI Summary Worker** (`npm run ai-summary-worker`) — generates natural-language summaries of top recommendations using a mock LLM (swappable to OpenAI/Gemini). Runs through a circuit breaker for resilience.
+
+Both workers scale independently via Docker Compose replicas. See [`docs/design_decisions.md`](docs/design_decisions.md) for full rationale.
+
+---
+
+## Database Design
+
+Six entities mapped via TypeORM, all auto-synced (`synchronize: true`):
+
+### Entity Relationship Diagram
+
 ```
+User ───────────────────────────────────── (standalone, auth only)
+
+Vendor ────1:N──── VendorDocument
+  │
+  │  category (string) — join key with WorkRequirement
+  │  operatingLocation — used for proximity scoring
+  │  rate — used for budget scoring
+  │  rating — used for quality scoring
+  │  documents[] — used for compliance scoring
+
+WorkRequirement ────1:N──── RecommendationJob ────1:1──── AiSummaryEvent
+```
+
+### Core Entities
+
+| Entity | Key Fields | Purpose |
+|--------|-----------|---------|
+| **User** | id, email (unique), name, password (select:false) | Authentication & identity |
+| **Vendor** | id, name, category, rating, rate, operatingLocation, currentStatus | Vendor profiles with documents |
+| **VendorDocument** | id, vendorId, documentType, status, expiryDate | Compliance documents per vendor |
+| **WorkRequirement** | id, title, category, location, estimatedValue, priority | A job/project that needs vendor recommendations |
+| **RecommendationJob** | id (UUID), workRequirementId, status, results (JSON), attempts | Tracks async scoring job lifecycle |
+| **AiSummaryEvent** | id (UUID), workRequirementId, recommendationJobId, priority, payload (JSON), status | Outbox row for triggering AI summarization |
+
+### RecommendationJob Status Lifecycle
+
+```
+PENDING → PROCESSING → SUMMARIZING → COMPLETED
+                            └──(AI DLQ)→ COMPLETED (with error note)
+```
+
+`SUMMARIZING` is an intermediate state that tells clients: *"vendor scores are ready, AI summary is being generated"*. The job only reaches `COMPLETED` after the AI summary worker finishes.
+
+---
+
+## API Design
+
+### Module Layout
+
+| Module | Base Path | Auth | Description |
+|--------|-----------|------|-------------|
+| Health | `GET /health` | No | Liveness check |
+| Users | `GET/POST/DELETE /users` | No | Simple CRUD |
+| Auth | `POST /auth/{register,login,refresh,logout}` | Mixed | JWT-based auth with Redis blacklisting |
+| Vendors | `GET/POST/PATCH/DELETE /vendors` | No | Vendor profiles + nested document CRUD |
+| Work Requirements | `GET/POST/PATCH/DELETE /work-requirements` | No | Work requirement CRUD + async recommendations |
+
+### Key Endpoints: Async Recommendation Flow
+
+```
+POST /work-requirements/:id/recommendations
+  → 202 Accepted  { jobId, message }
+  (Enqueues a background scoring job to Redis)
+
+GET  /work-requirements/:id/recommendations
+  → 200 OK  { status, jobId, results, error }
+  (Poll for results — status is PENDING/PROCESSING/SUMMARIZING/COMPLETED)
+```
+
+The API returns **202 Accepted** immediately rather than blocking. Clients poll `GET .../recommendations` to retrieve results once the job reaches `COMPLETED`. Results include the top-50 scored vendors with per-dimension breakdowns and explanations.
+
+### Validation
+
+All inputs validated using **Zod schemas** via a reusable `validate` middleware.
+
+---
+
+## Recommendation Logic
+
+### Scoring Dimensions (each 0–100)
+
+| Dimension | Calculation |
+|-----------|------------|
+| **Rating** | `(vendor.rating / 5) × 100` |
+| **Location** | Exact match = 100, same country = 50, other = 10 |
+| **Documents** | `(compliant_count / total_docs) × 100`; no docs → neutral 50 |
+| **Budget** | Within budget = 100, ≤20% over = 70, ≤50% over = 40, else = 10 |
+
+### Dynamic Weights by Priority
+
+| Priority | Rating | Location | Documents | Budget | Focus |
+|----------|--------|----------|-----------|--------|-------|
+| LOW | 15% | 40% | 15% | 30% | Cost & Proximity |
+| MEDIUM | 20% | 30% | 20% | 30% | Balanced |
+| HIGH | 30% | 25% | 30% | 15% | Quality |
+| CRITICAL | 40% | 20% | 30% | 10% | Reliability |
+
+### Final Score
+
+```
+score = ratingScore × ratingWeight +
+        locationScore × locationWeight +
+        documentScore × documentWeight +
+        budgetScore × budgetWeight
+```
+
+Results are sorted descending by score, capped to top 50.
+
+### Processing Details
+
+- Vendors are queried using **keyset pagination** (`WHERE id > lastSeenId ... LIMIT 100`) to prevent OOM and maintain O(log N) query performance regardless of dataset size.
+- Only **ACTIVE** vendors matching the same `category` as the work requirement are considered.
+- A **stuck-job reconciler** runs every 30 seconds to detect and re-queue jobs stuck in `PROCESSING` for >5 minutes (covers worker crashes).
+
+---
+
+## AI Usage
+
+### Outbox Pattern
+
+When the recommendation worker finishes scoring, it wraps two writes in a single Postgres transaction:
+
+1. Mark the `RecommendationJob` as `SUMMARIZING`
+2. INSERT an `AiSummaryEvent` row (status = `PENDING`)
+
+After the transaction commits, a best-effort Redis push notifies the AI Summary Worker. If Redis is down, a reconciler rescues orphaned `PENDING` events.
+
+This guarantees either both writes succeed or neither does — no silent data loss.
+
+### AI Summary Worker
+
+- Runs as a completely independent process (`npm run ai-summary-worker`)
+- Consumes priority queues in strict order: `CRITICAL → HIGH → MEDIUM → LOW`
+- Inherits priority from the originating `WorkRequirement`
+
+### Circuit Breaker
+
+A classic 3-state circuit breaker protects against LLM API failures:
+
+| State | Behavior |
+|-------|----------|
+| **CLOSED** | Normal — LLM calls pass through |
+| **OPEN** | Fast-fail — no LLM call made; graceful fallback marks job COMPLETED with a note |
+| **HALF_OPEN** | Recovery probe — one call allowed; success → CLOSED, failure → OPEN |
+
+Threshold: 5 consecutive failures. Recovery timeout: 30 seconds.
+
+### LLM Integration Point
+
+The worker currently uses `mockLlmCall()` — a stub that sleeps 150ms and returns a structured placeholder summary. Replace the body with:
+
+```typescript
+const response = await openai.chat.completions.create({ ... });
+return response.choices[0].message.content;
+```
+
+No other code changes needed. Set `MOCK_LLM_FAIL_RATE` env var (0.0–1.0) to simulate flaky LLM behavior and exercise the circuit breaker in development.
+
+### Graceful Degradation
+
+If the circuit breaker is OPEN or AI summarization permanently fails (max 3 retries), the `RecommendationJob` is still marked `COMPLETED` — clients can always access the scored vendor data. AI is an enhancement, not a blocker.
+
+---
+
+## Assumptions
+
+1. **Category matching is the primary filter** — vendors and work requirements share a free-text `category` field; exact string equality determines vendor eligibility.
+2. **Location granularity** — location is a free-text string. Proximity scoring uses exact match and country-level extraction (last comma-separated segment); no geocoding or lat/lng is used.
+3. **Document compliance** — a document is "compliant" if its `status === 'VERIFIED'` and `expiryDate` is in the future. No partial verification scoring.
+4. **Rate vs. Estimated Value** — `vendor.rate` is treated as a single flat cost; no hourly/daily/monthly rate distinctions. Budget comparison is straightforward numeric comparison.
+5. **FIFO with priority** — within each priority tier, jobs are processed in FIFO order. No preemption or time-based scheduling within tiers.
+6. **Synchronize schema** — TypeORM `synchronize: true` is used for development/TDD. Production would use explicit migrations.
+7. **Worker scaling** — multiple workers can safely consume from the same Redis queue because `RPOP` is atomic. Stuck-job reconciler handles crash recovery.
+8. **No rate limiting on AI API** — the circuit breaker handles transient failures, but no request-rate throttling is implemented (assumes LLM API key has sufficient quota).
+
+---
+
+## Trade-offs
+
+| Dimension | Chosen Approach | Rationale | Alternative |
+|-----------|----------------|-----------|-------------|
+| **Scoring execution** | Async (Redis queue + background worker) | Keeps API responsive; avoids OOM on large vendor datasets; independent scaling | Synchronous inline scoring would block the event loop and crash under load |
+| **Queue implementation** | Custom Redis lists + sorted sets | Zero external deps; mock-compatible (ioredis-mock for fast tests); full control over retry logic | BullMQ would add library weight and Lua script complexity |
+| **Retry backoff** | Exponential backoff + jitter | Prevents thundering herd on database when many jobs retry simultaneously | Fixed-interval retry would cause coordinated load spikes |
+| **Vendor pagination** | Keyset pagination (`id > lastSeenId`) | O(log N) performance regardless of offset; constant memory O(batchSize) | Offset pagination degrades significantly past ~500K records (full scan + discard) |
+| **AI summary resilience** | Outbox pattern + circuit breaker + graceful degradation | At-least-once delivery; no distributed transactions; vendor data never blocked by AI failure | Direct inline AI call would create backpressure; no outbox could lose events on crash |
+| **Status granularity** | 4-state lifecycle (PENDING → PROCESSING → SUMMARIZING → COMPLETED) | Clients see accurate pipeline position; `SUMMARIZING` distinguishes "scored but summarizing" from "fully done" | 3-state lifecycle would conflate "scoring finished" with "AI summary finished" |
+| **Schema management** | `synchronize: true` | Fast dev iteration; no migration files to maintain during TDD | Explicit migrations are safer for production (no accidental DROP COLUMN) |
+| **Mock LLM** | Replaceable stub with failure injection | Enables testing circuit breaker and full pipeline without real API keys or costs | Real API calls in tests would be slow, flaky, and expensive |
 
 ---
 
 ## Getting Started
 
 ### 1. Prerequisites
-Make sure you have the following installed on your system:
-- **Node.js** (v18+ recommended)
-- **Podman** & **Podman Compose** (Or Docker & Docker Compose)
+- **Node.js** (v18+)
+- **Docker** & **Docker Compose** (or Podman)
 
 ### 2. Install Dependencies
-Run the following command to install the required packages:
 ```bash
 npm install
 ```
 
-### 3. Start the Local PostgreSQL Database with Podman
-You can start the database in the background using Podman Compose:
+### 3. Start Infrastructure
 ```bash
-podman-compose up -d
+docker compose up -d postgres redis
 ```
-> **Note**: If you are using Docker Compose instead, run `docker-compose up -d`.
+This starts PostgreSQL (port 5432) and Redis (port 6379). Also starts pgAdmin at `http://localhost:5050`.
 
-This will spin up a PostgreSQL instance with the default configurations specified in `docker-compose.yml`:
-- **Database**: `nervedb`
-- **Username**: `nerveuser`
-- **Password**: `nervepassword`
-- **Port**: `5432`
-
-It will also spin up a **pgAdmin** instance to manage the database from your browser:
-- **URL**: `http://localhost:5050`
-- **Email**: `admin@nervefield.com`
-- **Password**: `adminpassword123`
-
-To connect pgAdmin to the database container:
-1. Open `http://localhost:5050` and log in.
-2. Add a new server:
-   - **General Tab**:
-     - **Name**: `NerveField DB`
-   - **Connection Tab**:
-     - **Host name/address**: `postgres` (this matches the database service name in docker-compose)
-     - **Port**: `5432`
-     - **Maintenance database**: `nervedb`
-     - **Username**: `nerveuser`
-     - **Password**: `nervepassword` (check "Save password" to keep it logged in)
-
-Also spins up a **Redis** instance (required for background job queues):
-- **Port**: `6379`
-
-> See [`docs/design_decisions.md`](docs/design_decisions.md) for the full architecture rationale behind the async worker model, scoring engine, outbox pattern, and tradeoffs.
-
----
-
-## Running Workers (Background Job Processing)
-
-The project uses a decoupled, Redis-backed async worker architecture. After starting the database and Redis containers, run workers in separate terminals:
-
-### Recommendation Worker
-Processes vendor recommendation jobs from the Redis queue:
+### 4. Run Tests
 ```bash
-npm run worker            # Production
-npm run worker:dev        # Dev mode (auto-restart on changes)
+npm test            # Once
+npm run test:watch  # TDD mode
 ```
 
-### AI Summary Worker
-Processes AI summarization jobs independently (scales separately):
-```bash
-npm run ai-summary-worker        # Production
-npm run ai-summary-worker:dev    # Dev mode (auto-restart on changes)
-```
-
-### Reprocess Dead Letter Queues
-Re-route permanently failed jobs back to their active queues:
-```bash
-npm run worker:reprocess-dlq                  # Recommendation DLQ
-npm run ai-summary-worker:reprocess-dlq       # AI Summary DLQ
-```
-
-> **Note**: Workers connect to the same database and Redis as the API server. Ensure `DB_*` and `REDIS_*` env vars are set (see `.env.example`).
-
----
-
-## Running Tests (TDD Workflow)
-
-This setup uses Jest for TDD. To run tests:
-
-### Run Tests Once
-Runs all test suites (including health checks and database CRUD) and exits:
-```bash
-npm run test
-```
-
-### Run Tests in Watch Mode (Recommended for TDD)
-Automatically watches for file changes and re-runs the corresponding tests:
-```bash
-npm run test:watch
-```
-
----
-
-## Starting the Application
-
-Once the database is running and tests pass, start the development server:
-
+### 5. Start API Server
 ```bash
 npm run dev
 ```
+API available at `http://localhost:3000`.
 
-This starts the application in watch mode using `nodemon` and `ts-node`. The API will be available at:
-`http://localhost:3000`
+### 6. Run Workers (separate terminals)
+```bash
+npm run worker:dev              # Recommendation scoring worker
+npm run ai-summary-worker:dev   # AI summarization worker
+```
+
+### 7. Seed Database (optional)
+```bash
+npm run seed
+```
+Inserts 10 sample vendors (with documents) and 4 work requirements.
 
 ---
 
-## Docker Deployment (Production / HA)
-
-All services (API, workers, and infrastructure) are containerized. Build and run everything with:
+## Production Deployment
 
 ```bash
 docker compose up --build -d
 ```
 
-This starts:
-- **postgres** (1 replica) — database
-- **redis** (1 replica) — job queue backend
-- **pgadmin** (1 replica) — DB management UI at `http://localhost:5050`
-- **api** (2 replicas) — Express API server
-- **nginx** (1 replica) — load balancer, exposes API at `http://localhost:3000`
-- **worker** (2 replicas) — recommendation job consumer
-- **ai-summary-worker** (2 replicas) — AI summarization job consumer
+Starts all services with scaling:
+- **api**: 2 replicas (behind nginx load balancer on port 3000)
+- **worker**: 2 replicas
+- **ai-summary-worker**: 2 replicas
 
-### Scale Individual Services
-
+Scale individually:
 ```bash
 docker compose up -d --scale api=4 --scale worker=3 --scale ai-summary-worker=3
 ```
 
-### View Logs
-
-```bash
-docker compose logs -f api        # API server logs
-docker compose logs -f worker     # Recommendation worker logs
-docker compose logs -f ai-summary-worker  # AI summary worker logs
-```
-
-> **Prerequisites**: Ensure `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are set in your `.env` file. The compose file references them via `${JWT_ACCESS_SECRET}` and `${JWT_REFRESH_SECRET}`.
-
----
-
-## Verifying the API (Endpoints)
-
-You can verify the endpoints using `curl` or any API client:
-
-### 1. Health Check
-```bash
-curl http://localhost:3000/health
-```
-**Response:**
-```json
-{ "status": "ok" }
-```
-
-### 2. Create a User (POST)
-```bash
-curl -X POST http://localhost:3000/users \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Alice Smith", "email": "alice@example.com"}'
-```
-
-### 3. List All Users (GET)
-```bash
-curl http://localhost:3000/users
-```
-
-### 4. Get a User by ID (GET)
-```bash
-curl http://localhost:3000/users/1
-```
-
-### 5. Delete a User (DELETE)
-```bash
-curl -X DELETE http://localhost:3000/users/1
-```
+Requires `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` in `.env`.
