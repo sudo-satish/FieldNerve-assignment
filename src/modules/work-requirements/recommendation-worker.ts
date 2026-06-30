@@ -7,6 +7,7 @@ import { Vendor } from "../vendors/vendor.entity";
 import { RecommendationQueueService, QueueJob } from "./recommendation-queue.service";
 import { logger } from "../../config/logger";
 import { VendorRecommendation } from "./work-requirement.service";
+import { AiSummaryOutboxPublisher } from "../ai-summary/ai-summary-outbox.publisher";
 
 export class RecommendationWorker {
   private queueService = new RecommendationQueueService();
@@ -266,6 +267,18 @@ export class RecommendationWorker {
       job.error = undefined;
       await jobRepo.save(job);
       logger.info(`Job ${queueJob.jobId} completed successfully with ${sortedResults.length} recommendations`);
+
+      // 6. Outbox: publish AI summarization event (fire-and-forget; reconciler handles failures)
+      try {
+        await AiSummaryOutboxPublisher.publish(
+          queueJob.workRequirementId,
+          queueJob.jobId,
+          queueJob.priority,
+          sortedResults
+        );
+      } catch (outboxErr) {
+        logger.warn(`[AI-Summary] Outbox publish failed for job ${queueJob.jobId}. Reconciler will recover.`, outboxErr);
+      }
     } catch (error: any) {
       logger.error(`Error processing job ${queueJob.jobId}:`, error);
 

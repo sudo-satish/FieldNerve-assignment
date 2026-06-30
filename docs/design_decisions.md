@@ -62,3 +62,20 @@ Weights vary dynamically depending on the requirement's **Priority**:
 | **Eventual Consistency** | **Yes** (client must handle polling states / loaders). | **No** (results are immediately visible). | **Yes**. |
 | **Operational Complexity** | **Medium** (requires running Redis + background worker processes). | **Low** (only runs the web process). | **High** (adds Bull/BullMQ dependency, Lua scripts, and Redis configuration). |
 | **Code Maintenance** | **Medium** (we manage custom retry loops, delay schedulers, and DLQ). | **Low** (single controller method). | **Low / Medium** (rely on BullMQ's built-in features, but requires maintaining library updates). |
+
+---
+
+## 3. AI Summarization — Outbox Pattern
+
+### G. Outbox Pattern for AI Summary Event Publishing
+- **Decision**: When a recommendation job reaches `COMPLETED`, the worker performs a **dual-write**: INSERT an `AiSummaryEvent` row (status=`PENDING`) into Postgres *and* RPUSH to the Redis priority queue (`queue:ai-summary:<PRIORITY>`). The INSERT is always attempted first; the Redis write is best-effort.
+- **Rationale**: Without the Postgres row, a Redis outage at the exact moment of completion would silently drop the AI summary intent forever. By writing to Postgres first, the `reconcileStuckEvents()` scheduler acts as a self-healing relay — it scans for `PENDING` events older than 5 minutes and re-publishes them to Redis. This gives **at-least-once delivery** without requiring a distributed transaction or 2-phase commit.
+- **Tradeoff**: The dual-write can produce a duplicate Redis message if the process crashes between the INSERT and the RPUSH. The **idempotency gate** (`if status === COMPLETED → skip`) in `AiSummaryWorker.processEvent()` makes this safe.
+
+### H. Decoupled AI Summary Worker
+- **Decision**: Run a standalone `AiSummaryWorker` process (`npm run ai-summary-worker`) completely independent from both the API server and the recommendation worker. It pops jobs from `queue:ai-summary:CRITICAL → HIGH → MEDIUM → LOW` using the same strict priority-seek pattern.
+- **Rationale**: AI API calls (OpenAI, Gemini) are slow (100ms–10s), expensive, and rate-limited. Running them in the same process as either the API or the recommendation engine would create backpressure and inflate P99 latency. Separate processes can be scaled independently based on AI API throughput limits.
+- **Priority Inheritance**: The AI summary event inherits the `priority` from the originating `WorkRequirement`. A `CRITICAL` work requirement's recommendation summary is processed before a `LOW` one.
+- **Dummy Processor**: `dummyAiProcessor()` is a clearly-marked stub that sleeps 100ms and returns a structured placeholder. Replace the body with an OpenAI/Gemini API call — no other code changes needed.
+- **DLQ Reprocessor**: `npm run ai-summary-worker:reprocess-dlq` drains `queue:ai-summary:dlq`, resets event statuses to `PENDING`, and re-routes to the correct priority list.
+

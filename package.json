@@ -10,6 +10,9 @@
     "worker": "ts-node src/worker.ts",
     "worker:dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/worker.ts",
     "worker:reprocess-dlq": "ts-node src/reprocess-dlq.ts",
+    "ai-summary-worker": "ts-node src/ai-summary-worker.ts",
+    "ai-summary-worker:dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/ai-summary-worker.ts",
+    "ai-summary-worker:reprocess-dlq": "ts-node src/reprocess-ai-summary-dlq.ts",
     "seed": "ts-node src/config/seed.ts",
     "test": "jest --runInBand --detectOpenHandles",
     "test:watch": "jest --watch --runInBand --detectOpenHandles"
