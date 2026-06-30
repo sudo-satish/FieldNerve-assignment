@@ -1,5 +1,6 @@
 import { redisClient } from "../../config/redis";
 import { AppDataSource } from "../../config/db";
+import { MoreThan } from "typeorm";
 import { WorkRequirement } from "./work-requirement.entity";
 import { RecommendationJob } from "./recommendation-job.entity";
 import { Vendor } from "../vendors/vendor.entity";
@@ -79,7 +80,7 @@ export class RecommendationWorker {
       }
 
       // 3. Process Vendors in batches to prevent OOM
-      let offset = 0;
+      let lastSeenId = 0;
       let hasMore = true;
       const allRecommendations: VendorRecommendation[] = [];
 
@@ -119,15 +120,18 @@ export class RecommendationWorker {
       const currentTime = new Date();
 
       while (hasMore) {
-        // Query ACTIVE vendors of the same category in chunks
+        // Query ACTIVE vendors of the same category in chunks using keyset pagination
         const vendors = await vendorRepo.find({
           where: {
             currentStatus: "ACTIVE",
             category: requirement.category,
+            id: MoreThan(lastSeenId),
+          },
+          order: {
+            id: "ASC",
           },
           relations: ["documents"],
           take: this.batchSize,
-          skip: offset,
         });
 
         if (vendors.length === 0) {
@@ -234,7 +238,9 @@ export class RecommendationWorker {
           });
         }
 
-        offset += this.batchSize;
+        if (vendors.length > 0) {
+          lastSeenId = vendors[vendors.length - 1].id;
+        }
         if (vendors.length < this.batchSize) {
           hasMore = false;
         }

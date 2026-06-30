@@ -23,9 +23,9 @@ This document outlines the architectural decisions, math logic, and tradeoffs im
 - **Decision**: Route permanently failed jobs (attempts >= 3) to a Redis list `queue:recommendations:dlq`.
 - **Rationale**: Prevents broken jobs (e.g., deleted work requirements or corrupted data) from looping infinitely, consuming worker cycles, and polluting active logs. It isolates failures for easier monitoring and manual replay.
 
-### E. OOM Prevention via Batch Loading (Chunking)
-- **Decision**: The worker queries vendors from PostgreSQL in batches of 100 using SQL offsets (`take` and `skip`) and category filters rather than fetching all active vendors into memory.
-- **Rationale**: Fetching 1M vendors with documents at once in Node.js creates millions of memory references, leading to heap allocations exceeding limits. Chunking bounds memory consumption to $O(BatchSize)$ regardless of the vendor database size.
+### E. OOM Prevention & Scaling via Keyset Pagination
+- **Decision**: The worker queries vendors from PostgreSQL in batches of 100 using keyset pagination (`id > lastSeenId`) and category filters rather than fetching all active vendors into memory or using `skip/offset` pagination.
+- **Rationale**: Offset pagination (`skip/offset`) degrades significantly in speed for late-stage offsets (e.g. querying records past 500,000) because the database still has to scan and discard all preceding rows. Keyset pagination utilizes the primary key index directly, guaranteeing $O(\log N)$ query speed throughout the entire dataset. In-memory footprint is bound strictly to $O(BatchSize)$ preventing OOM.
 
 ---
 
