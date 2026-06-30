@@ -69,6 +69,25 @@ export class WorkRequirementController {
     }
   };
 
+  triggerRecommendations = async (req: Request, res: Response): Promise<Response> => {
+    const id = req.params.id as unknown as number;
+    try {
+      const requirement = await this.service.getById(id);
+      if (!requirement) {
+        return res.status(404).json({ message: "Work requirement not found" });
+      }
+
+      const job = await this.service.triggerRecommendationJob(id);
+      return res.status(202).json({
+        message: "Vendor recommendation job enqueued",
+        job,
+      });
+    } catch (error) {
+      logger.error("Failed to trigger vendor recommendations:", error);
+      return res.status(500).json({ message: "Internal server error", error });
+    }
+  };
+
   getRecommendations = async (req: Request, res: Response): Promise<Response> => {
     const id = req.params.id as unknown as number;
     try {
@@ -76,10 +95,23 @@ export class WorkRequirementController {
       if (!requirement) {
         return res.status(404).json({ message: "Work requirement not found" });
       }
-      const recommendations = await this.service.getRecommendations(requirement);
-      return res.status(200).json(recommendations);
+
+      const job = await this.service.getLatestRecommendationJob(id);
+      if (!job) {
+        return res.status(404).json({
+          message: "No recommendation job has been triggered for this work requirement yet",
+        });
+      }
+
+      return res.status(200).json({
+        status: job.status,
+        jobId: job.id,
+        attempts: job.attempts,
+        error: job.error,
+        results: job.results || [],
+      });
     } catch (error) {
-      logger.error("Failed to generate vendor recommendations:", error);
+      logger.error("Failed to retrieve vendor recommendations:", error);
       return res.status(500).json({ message: "Internal server error", error });
     }
   };

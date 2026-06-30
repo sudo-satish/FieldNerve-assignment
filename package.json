@@ -7,6 +7,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/index.ts",
+    "worker": "ts-node src/worker.ts",
+    "worker:dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/worker.ts",
     "seed": "ts-node src/config/seed.ts",
     "test": "jest --runInBand --detectOpenHandles",
     "test:watch": "jest --watch --runInBand --detectOpenHandles"
