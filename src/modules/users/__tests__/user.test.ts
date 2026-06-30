@@ -75,7 +75,11 @@ describe("User CRUD API", () => {
         .send({ name: "John Doe" }); // missing email
 
       expect(response.status).toBe(400);
-      expect(response.body.message).toContain("Name and email are required");
+      expect(response.body.message).toBe("Validation failed");
+      expect(response.body.errors).toContainEqual({
+        field: "email",
+        message: "Email is required",
+      });
     });
 
     it("should return 400 if user email already exists", async () => {
@@ -132,6 +136,16 @@ describe("User CRUD API", () => {
       expect(response.status).toBe(404);
       expect(response.body.message).toBe("User not found");
     });
+
+    it("should return 400 and fail validation if ID is not numeric", async () => {
+      const response = await request(app).get("/users/abc");
+      expect(response.status).toBe(400);
+      expect(response.body.message).toBe("Validation failed");
+      expect(response.body.errors).toContainEqual({
+        field: "id",
+        message: "Invalid user ID",
+      });
+    });
   });
 
   describe("DELETE /users/:id", () => {
@@ -153,6 +167,16 @@ describe("User CRUD API", () => {
     it("should return 404 if user to delete does not exist", async () => {
       const response = await request(app).delete("/users/9999");
       expect(response.status).toBe(404);
+    });
+
+    it("should return 400 and fail validation if ID is not numeric", async () => {
+      const response = await request(app).delete("/users/abc");
+      expect(response.status).toBe(400);
+      expect(response.body.message).toBe("Validation failed");
+      expect(response.body.errors).toContainEqual({
+        field: "id",
+        message: "Invalid user ID",
+      });
     });
   });
 });

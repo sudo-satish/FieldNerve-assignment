@@ -17,9 +17,6 @@ export class UserController {
 
   create = async (req: Request, res: Response): Promise<Response> => {
     const { name, email, password } = req.body;
-    if (!name || !email) {
-      return res.status(400).json({ message: "Name and email are required" });
-    }
 
     try {
       const existingUser = await this.userService.getByEmail(email);
@@ -36,10 +33,7 @@ export class UserController {
   };
 
   getById = async (req: Request, res: Response): Promise<Response> => {
-    const userId = parseInt(req.params.id, 10);
-    if (isNaN(userId)) {
-      return res.status(400).json({ message: "Invalid user ID" });
-    }
+    const userId = req.params.id as unknown as number;
 
     try {
       const user = await this.userService.getById(userId);
@@ -54,10 +48,7 @@ export class UserController {
   };
 
   delete = async (req: Request, res: Response): Promise<Response> => {
-    const userId = parseInt(req.params.id, 10);
-    if (isNaN(userId)) {
-      return res.status(400).json({ message: "Invalid user ID" });
-    }
+    const userId = req.params.id as unknown as number;
 
     try {
       const user = await this.userService.getById(userId);

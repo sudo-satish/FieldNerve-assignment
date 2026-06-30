@@ -10,9 +10,6 @@ export class AuthController {
 
   register = async (req: Request, res: Response): Promise<Response> => {
     const { name, email, password } = req.body;
-    if (!name || !email || !password) {
-      return res.status(400).json({ message: "Name, email, and password are required" });
-    }
 
     try {
       const user = await this.authService.register(name, email, password);
@@ -28,9 +25,6 @@ export class AuthController {
 
   login = async (req: Request, res: Response): Promise<Response> => {
     const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ message: "Email and password are required" });
-    }
 
     try {
       const result = await this.authService.login(email, password);
@@ -46,9 +40,6 @@ export class AuthController {
 
   refresh = async (req: Request, res: Response): Promise<Response> => {
     const { refreshToken } = req.body;
-    if (!refreshToken) {
-      return res.status(400).json({ message: "Refresh token is required" });
-    }
 
     try {
       const accessToken = await this.authService.refresh(refreshToken);

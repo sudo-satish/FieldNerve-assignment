@@ -77,6 +77,40 @@ describe("Auth Flow API", () => {
       expect(response.status).toBe(400);
       expect(response.body.message).toContain("already exists");
     });
+
+    it("should return 400 and fail validation if password is too short", async () => {
+      const response = await request(app)
+        .post("/auth/register")
+        .send({
+          name: "Short Pwd",
+          email: "shortpwd@example.com",
+          password: "123",
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body.message).toBe("Validation failed");
+      expect(response.body.errors).toContainEqual({
+        field: "password",
+        message: "Password must be at least 6 characters",
+      });
+    });
+
+    it("should return 400 and fail validation if email format is invalid", async () => {
+      const response = await request(app)
+        .post("/auth/register")
+        .send({
+          name: "Invalid Email",
+          email: "invalid-email-format",
+          password: "securepassword123",
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body.message).toBe("Validation failed");
+      expect(response.body.errors).toContainEqual({
+        field: "email",
+        message: "Invalid email format",
+      });
+    });
   });
 
   describe("POST /auth/login", () => {
