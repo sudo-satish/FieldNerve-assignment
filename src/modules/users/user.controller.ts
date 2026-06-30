@@ -16,7 +16,7 @@ export class UserController {
   };
 
   create = async (req: Request, res: Response): Promise<Response> => {
-    const { name, email } = req.body;
+    const { name, email, password } = req.body;
     if (!name || !email) {
       return res.status(400).json({ message: "Name and email are required" });
     }
@@ -27,7 +27,7 @@ export class UserController {
         return res.status(400).json({ message: "User with this email already exists" });
       }
 
-      const user = await this.userService.create(name, email);
+      const user = await this.userService.create(name, email, password);
       return res.status(201).json(user);
     } catch (error) {
       logger.error("Failed to create user:", error);

@@ -2,6 +2,7 @@ import express from "express";
 import { logger } from "./config/logger";
 import { userRouter } from "./modules/users/user.routes";
 import { healthRouter } from "./modules/health/health.routes";
+import { authRouter } from "./modules/auth/auth.routes";
 
 const app = express();
 
@@ -20,5 +21,6 @@ app.use((req, res, next) => {
 // Mount module routes
 app.use("/health", healthRouter);
 app.use("/users", userRouter);
+app.use("/auth", authRouter);
 
 export default app;

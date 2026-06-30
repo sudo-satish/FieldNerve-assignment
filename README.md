@@ -62,6 +62,23 @@ This will spin up a PostgreSQL instance with the default configurations specifie
 - **Password**: `nervepassword`
 - **Port**: `5432`
 
+It will also spin up a **pgAdmin** instance to manage the database from your browser:
+- **URL**: `http://localhost:5050`
+- **Email**: `admin@nervefield.com`
+- **Password**: `adminpassword123`
+
+To connect pgAdmin to the database container:
+1. Open `http://localhost:5050` and log in.
+2. Add a new server:
+   - **General Tab**:
+     - **Name**: `NerveField DB`
+   - **Connection Tab**:
+     - **Host name/address**: `postgres` (this matches the database service name in docker-compose)
+     - **Port**: `5432`
+     - **Maintenance database**: `nervedb`
+     - **Username**: `nerveuser`
+     - **Password**: `nervepassword` (check "Save password" to keep it logged in)
+
 ---
 
 ## Running Tests (TDD Workflow)

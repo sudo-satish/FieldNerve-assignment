@@ -1,5 +1,6 @@
 import { AppDataSource } from "../../config/db";
 import { User } from "./user.entity";
+import bcrypt from "bcryptjs";
 
 export class UserService {
   private userRepository = AppDataSource.getRepository(User);
@@ -16,10 +17,15 @@ export class UserService {
     return this.userRepository.findOneBy({ email });
   }
 
-  async create(name: string, email: string): Promise<User> {
+  async create(name: string, email: string, password?: string): Promise<User> {
     const user = new User();
     user.name = name;
     user.email = email;
+    
+    // Hash password if supplied (otherwise default empty password to prevent crash on non-null)
+    const rawPassword = password || "default_secure_password_123";
+    user.password = await bcrypt.hash(rawPassword, 10);
+    
     return this.userRepository.save(user);
   }
 

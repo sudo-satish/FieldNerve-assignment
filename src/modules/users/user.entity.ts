@@ -11,6 +11,9 @@ export class User {
   @Column()
   name!: string;
 
+  @Column({ select: false })
+  password!: string;
+
   @CreateDateColumn()
   createdAt!: Date;
 

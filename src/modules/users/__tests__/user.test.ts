@@ -82,6 +82,7 @@ describe("User CRUD API", () => {
       const existingUser = new User();
       existingUser.name = "Jane Doe";
       existingUser.email = "jane.doe@example.com";
+      existingUser.password = "password123";
       await AppDataSource.getRepository(User).save(existingUser);
 
       const response = await request(app)
@@ -99,8 +100,8 @@ describe("User CRUD API", () => {
   describe("GET /users", () => {
     it("should retrieve all users", async () => {
       const userRepository = AppDataSource.getRepository(User);
-      const user1 = userRepository.create({ name: "User One", email: "user1@example.com" });
-      const user2 = userRepository.create({ name: "User Two", email: "user2@example.com" });
+      const user1 = userRepository.create({ name: "User One", email: "user1@example.com", password: "password123" });
+      const user2 = userRepository.create({ name: "User Two", email: "user2@example.com", password: "password123" });
       await userRepository.save([user1, user2]);
 
       const response = await request(app).get("/users");
@@ -116,7 +117,7 @@ describe("User CRUD API", () => {
     it("should retrieve a user by ID", async () => {
       const userRepository = AppDataSource.getRepository(User);
       const user = await userRepository.save(
-        userRepository.create({ name: "Single User", email: "single@example.com" })
+        userRepository.create({ name: "Single User", email: "single@example.com", password: "password123" })
       );
 
       const response = await request(app).get(`/users/${user.id}`);
@@ -137,7 +138,7 @@ describe("User CRUD API", () => {
     it("should delete an existing user", async () => {
       const userRepository = AppDataSource.getRepository(User);
       const user = await userRepository.save(
-        userRepository.create({ name: "To Delete", email: "delete@example.com" })
+        userRepository.create({ name: "To Delete", email: "delete@example.com", password: "password123" })
       );
 
       const response = await request(app).delete(`/users/${user.id}`);
